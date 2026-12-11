@@ -93,6 +93,9 @@ export async function signInWithGoogle() {
   // 🚀 안드로이드 경합 대비 — 로그인 창이 닫힐 때 "앱 복귀(닫힘)"와 "결과 주소 도착"이 따로 오는데,
   //   닫힘이 먼저 오면 openAuthSessionAsync 가 결과 주소를 버리고 dismiss 를 돌려준다.
   //   그래서 창을 열기 전부터 결과 주소를 따로 받아 두고, dismiss 면 잠깐 더 기다려 그 주소를 쓴다.
+  // ⚠️ PKCE 결과 주소는 서버가 'dohada:?code=…' 처럼 '//' 를 빼고 보낸다(안드로이드에서 확인).
+  //   'dohada://' 로 시작하는지로 거르면 이 주소를 버리게 되므로, 스킴('dohada:')만으로 알아본다.
+  const redirectScheme = redirectUrl.split('//')[0];   // 'dohada:'
   let lateRedirectUrl: string | null = null;
   let onLateRedirect: ((url: string) => void) | null = null;
   // 진단용 — 받은 주소 앞부분(코드·토큰 제외)과 개수. 실패 안내 문구에 붙인다 (로그인 전이라 오류 표에 못 씀)
@@ -100,7 +103,7 @@ export async function signInWithGoogle() {
   const openedAt = Date.now();
   const redirectSubscription = Linking.addEventListener('url', ({ url }) => {
     seenUrlHeads.push(url.split(/[?#]/)[0]);
-    if (!url.startsWith(redirectUrl)) return;
+    if (!url.startsWith(redirectScheme)) return;
     lateRedirectUrl = url;
     onLateRedirect?.(url);
   });
@@ -131,8 +134,9 @@ export async function signInWithGoogle() {
 
   {
     // PKCE — 돌아온 주소의 1회용 code 를 이 기기의 검증값과 함께 세션으로 교환
-    const params = Linking.parse(returnedUrl).queryParams || {};
-    const code = params.code as string | undefined;
+    //   주소 모양('dohada:?code=' / 'dohada://?code=')과 무관하게 code 값만 꺼낸다
+    const codeMatch = returnedUrl.match(/[?&]code=([^&#]+)/);
+    const code = codeMatch ? decodeURIComponent(codeMatch[1]) : null;
     if (!code) throw new Error('인증 정보를 파싱할 수 없습니다.');
     const { data: sessionData, error: sessionError } = await supabase.auth.exchangeCodeForSession(code);
     if (sessionError) throw sessionError;
