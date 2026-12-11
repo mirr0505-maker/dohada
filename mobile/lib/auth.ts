@@ -26,6 +26,9 @@ import * as Linking from 'expo-linking';
 import { Platform } from 'react-native';
 import { supabase, isSupabaseConfigured } from './supabase';
 
+// 안드로이드에서 로그인 창이 닫힌 뒤 결과 주소를 기다리는 최대 시간
+const LATE_REDIRECT_WAIT_MS = 2000;
+
 // Expo Go / 브라우저 OAuth 마무리 처리 (웹에서만 실행하도록 제한하여 네이티브 환경 초기화 crash 방지)
 if (Platform.OS === 'web') {
   WebBrowser.maybeCompleteAuthSession();
@@ -86,51 +89,47 @@ export async function signInWithGoogle() {
   if (error) throw error;
   if (!data?.url) throw new Error('OAuth URL을 받지 못했습니다.');
 
-  // 브라우저로 OAuth 인증 진행
-  const result = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
+  // 🚀 안드로이드 경합 대비 — 로그인 창이 닫힐 때 "앱 복귀(닫힘)"와 "결과 주소 도착"이 따로 오는데,
+  //   닫힘이 먼저 오면 openAuthSessionAsync 가 결과 주소를 버리고 dismiss 를 돌려준다.
+  //   그래서 창을 열기 전부터 결과 주소를 따로 받아 두고, dismiss 면 잠깐 더 기다려 그 주소를 쓴다.
+  // ⚠️ PKCE 결과 주소는 서버가 'dohada:?code=…' 처럼 '//' 를 빼고 보낸다(안드로이드에서 확인).
+  //   'dohada://' 로 시작하는지로 거르면 이 주소를 버리게 되므로, 스킴('dohada:')만으로 알아본다.
+  const redirectScheme = redirectUrl.split('//')[0];   // 'dohada:'
+  let lateRedirectUrl: string | null = null;
+  let onLateRedirect: ((url: string) => void) | null = null;
+  const redirectSubscription = Linking.addEventListener('url', ({ url }) => {
+    if (!url.startsWith(redirectScheme)) return;
+    lateRedirectUrl = url;
+    onLateRedirect?.(url);
+  });
 
-  if (result.type === 'success') {
-    // result.url 에서 access_token, refresh_token 혹은 code 추출
-    const urlObj = Linking.parse(result.url);
-    const params = urlObj.queryParams || {};
-    
-    let accessToken = params.access_token as string;
-    let refreshToken = params.refresh_token as string;
-
-    // 만약 해시 파라미터(#)에 토큰이 들어있는 경우 파싱
-    if (!accessToken && result.url.includes('#')) {
-      const hash = result.url.split('#')[1];
-      const chunks = hash.split('&');
-      const hashParams: Record<string, string> = {};
-      for (const chunk of chunks) {
-        const [k, v] = chunk.split('=');
-        if (k && v) {
-          hashParams[k] = decodeURIComponent(v);
-        }
-      }
-      accessToken = hashParams.access_token;
-      refreshToken = hashParams.refresh_token;
-    }
-
-    let sessionData;
-    if (accessToken) {
-      const { data: sData, error: sessionError } = await supabase.auth.setSession({
-        access_token: accessToken,
-        refresh_token: refreshToken || '',
+  let result: WebBrowser.WebBrowserAuthSessionResult;
+  let returnedUrl: string | null = null;
+  try {
+    result = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
+    if (result.type === 'success') {
+      returnedUrl = result.url;
+    } else if (result.type === 'dismiss') {
+      returnedUrl = lateRedirectUrl ?? await new Promise<string | null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), LATE_REDIRECT_WAIT_MS);
+        onLateRedirect = (url) => { clearTimeout(timer); resolve(url); };
       });
-      if (sessionError) throw sessionError;
-      sessionData = sData;
-    } else {
-      // 만약 PKCE flow 로 code 가 넘어온 경우
-      const code = params.code as string;
-      if (code) {
-        const { data: sData, error: sessionError } = await supabase.auth.exchangeCodeForSession(code);
-        if (sessionError) throw sessionError;
-        sessionData = sData;
-      } else {
-        throw new Error('인증 정보를 파싱할 수 없습니다.');
-      }
     }
+  } finally {
+    redirectSubscription.remove();
+  }
+
+  if (result.type === 'cancel') throw new Error('CANCELLED');
+  if (!returnedUrl) throw new Error('로그인 중 오류가 발생했습니다.');
+
+  {
+    // PKCE — 돌아온 주소의 1회용 code 를 이 기기의 검증값과 함께 세션으로 교환
+    //   주소 모양('dohada:?code=' / 'dohada://?code=')과 무관하게 code 값만 꺼낸다
+    const codeMatch = returnedUrl.match(/[?&]code=([^&#]+)/);
+    const code = codeMatch ? decodeURIComponent(codeMatch[1]) : null;
+    if (!code) throw new Error('인증 정보를 파싱할 수 없습니다.');
+    const { data: sessionData, error: sessionError } = await supabase.auth.exchangeCodeForSession(code);
+    if (sessionError) throw sessionError;
 
     const user = sessionData?.user;
     let isNewUser = false;
@@ -164,10 +163,6 @@ export async function signInWithGoogle() {
     }
     
     return { session: sessionData, isNewUser };
-  } else if (result.type === 'cancel') {
-    throw new Error('CANCELLED');
-  } else {
-    throw new Error('로그인 중 오류가 발생했습니다.');
   }
 }
 
