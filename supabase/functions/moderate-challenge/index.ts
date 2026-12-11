@@ -14,9 +14,15 @@
 //
 // @ts-nocheck — Deno globals
 
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 
 const MODEL = 'claude-haiku-4-5';
+
+// 검수 입력 상한 — 앱 입력(제목 40자·안내문 1000자)보다 넉넉하게
+const MAX_TITLE_LENGTH = 100;
+const MAX_DESCRIPTION_LENGTH = 2000;
 
 const SYSTEM_PROMPT = `당신은 한국어 챌린지 SNS "Do : 하다" 의 콘텐츠 검수자입니다.
 
@@ -47,6 +53,16 @@ Deno.serve(async (req) => {
     return json({ error: 'ANTHROPIC_API_KEY not configured' }, 500);
   }
 
+  // 로그인 사용자만 — 게이트웨이 JWT 검증은 공개 anon 키로도 통과하므로 실제 사용자인지 여기서 확인한다
+  const authHeader = req.headers.get('Authorization') ?? '';
+  const authClient = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_ANON_KEY')!,
+    { global: { headers: { Authorization: authHeader } } },
+  );
+  const { data: { user } } = await authClient.auth.getUser();
+  if (!user) return json({ error: 'Unauthorized' }, 401);
+
   let body: { title?: string; description?: string };
   try {
     body = await req.json();
@@ -59,6 +75,9 @@ Deno.serve(async (req) => {
 
   if (!title) {
     return json({ verdict: 'block', reason: '제목이 비어있어요.', category: null });
+  }
+  if (title.length > MAX_TITLE_LENGTH || description.length > MAX_DESCRIPTION_LENGTH) {
+    return json({ verdict: 'block', reason: '제목이나 안내문이 너무 길어요. 조금 줄여서 다시 시도해주세요.', category: null });
   }
 
   const userMessage = description

@@ -58,6 +58,11 @@ Deno.serve(async (req) => {
   if (!challengeId || !productTier || (type === 'cheer' && !recipientId)) {
     return json(400, { error: 'missing_fields' });
   }
+  // 내기 주문 오픈 스위치 — 법률 자문(⑤b) 전까지 서버도 닫아 둔다 (앱의 BET_ENABLED 와 별개).
+  //   내부 QA 때만 시크릿 BET_ORDERS_ENABLED=true 로 켠다. 응원 한잔은 영향 없음.
+  if (type === 'bet' && Deno.env.get('BET_ORDERS_ENABLED') !== 'true') {
+    return json(403, { error: 'bet_disabled' });
+  }
 
   const service = createClient(
     Deno.env.get('SUPABASE_URL')!,

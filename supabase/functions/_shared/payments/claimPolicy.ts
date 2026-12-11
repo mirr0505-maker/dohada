@@ -60,3 +60,23 @@ export function validateBetClaim(
   const ok = donationMode === 'pledge' && !completed;
   return ok ? { ok: true } : { ok: false, reason: 'bet_refund_not_allowed' };
 }
+
+// 🚀 내기 정산의 결과 확정 — 포기(실패 인증) 요청을 서버 기록으로 확인한다 (순수 함수)
+//   요청의 gaveUp 값만으로 '실패'를 정하지 않는다 — 실제 포기 기록(challenge_members.gave_up_at)이 있어야 한다.
+//   이미 성공 판정이면 포기로 돌릴 수 없다 (성공 결과는 성공대로 정산).
+//   포기 요청이 아니면 계산된 결과를 그대로 쓴다.
+export type ResolvedBetOutcome =
+  | { ok: true; outcome: SelfBetOutcome }
+  | { ok: false; reason: 'not_given_up' | 'already_succeeded' };
+
+export function resolveBetOutcome(params: {
+  claimedGaveUp: boolean;
+  memberGaveUpAt: string | null;
+  computedOutcome: SelfBetOutcome;
+}): ResolvedBetOutcome {
+  const { claimedGaveUp, memberGaveUpAt, computedOutcome } = params;
+  if (!claimedGaveUp) return { ok: true, outcome: computedOutcome };
+  if (!memberGaveUpAt) return { ok: false, reason: 'not_given_up' };
+  if (computedOutcome === 'completed') return { ok: false, reason: 'already_succeeded' };
+  return { ok: true, outcome: 'failed' };
+}

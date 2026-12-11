@@ -232,7 +232,10 @@
   <script>
     // URL 쿼리 파라미터에서 챌린지 ID 획득
     const urlParams = new URLSearchParams(window.location.search);
-    const challengeId = urlParams.get('id');
+    // 하다 id 는 UUID 만 허용 — 다른 값은 딥링크(intent)·API 주소에 섞여 들어가지 않게 여기서 멈춘다
+    const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const rawId = urlParams.get('id');
+    const challengeId = rawId && UUID_PATTERN.test(rawId) ? rawId : null;
 
     if (!challengeId) {
       document.getElementById('main-container').style.display = 'none';

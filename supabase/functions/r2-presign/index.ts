@@ -1,9 +1,9 @@
 // 🚀 R2 Presigned PUT URL 발급 — Supabase Edge Function
 //
 // 클라이언트 흐름:
-//   1) 로그인한 사용자가 POST /functions/v1/r2-presign  { contentType, ext }
+//   1) 로그인한 사용자가 POST /functions/v1/r2-presign  { ext }  (jpg·jpeg·png·webp·heic 만)
 //   2) Edge Function 이 SigV4 로 PUT presigned URL 생성 (TTL 5분)
-//   3) 클라이언트는 그 URL 에 fetch(PUT, body=file) 로 업로드
+//   3) 클라이언트는 그 URL 에 fetch(PUT, body=file) 로 업로드 — 응답의 contentType 을 Content-Type 헤더로 그대로 보내야 서명이 맞는다
 //   4) 업로드 후 public URL 을 proofs.photo_url 에 저장
 //
 // 환경변수 (supabase secrets set 으로 설정):
@@ -26,6 +26,16 @@ const REGION = 'auto';
 const SERVICE = 's3';
 const EXPIRES = 300; // 5분
 
+// 업로드 허용 형식 = 사진만. 확장자는 이 목록에서만 고르고, Content-Type 은 서버가 확장자로 정한다
+// (클라가 보낸 contentType 은 쓰지 않음). 서명에 Content-Type 을 넣어 업로드도 이 형식으로만 받는다.
+const IMAGE_CONTENT_TYPES: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  heic: 'image/heic',
+};
+
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
 
@@ -43,10 +53,11 @@ Deno.serve(async (req) => {
   if (!user) return jsonRes({ error: 'Unauthorized' }, 401);
 
   // body 파싱
-  let body: { contentType?: string; ext?: string } = {};
+  let body: { ext?: string } = {};
   try { body = await req.json(); } catch { /* empty */ }
-  const contentType = body.contentType ?? 'image/jpeg';
-  const ext = (body.ext ?? 'jpg').replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const ext = String(body.ext ?? 'jpg').toLowerCase();
+  const contentType = IMAGE_CONTENT_TYPES[ext];
+  if (!contentType) return jsonRes({ error: 'unsupported_type' }, 400);
 
   // 키: proofs/<user_id>/<yyyymmdd>/<random>.ext  — 사용자별 폴더로 충돌 방지
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -93,7 +104,7 @@ async function presignPut(p: {
     'X-Amz-Credential': credential,
     'X-Amz-Date': amzDate,
     'X-Amz-Expires': String(p.expires),
-    'X-Amz-SignedHeaders': 'host',
+    'X-Amz-SignedHeaders': 'content-type;host',
   });
   params.sort();
 
@@ -101,8 +112,8 @@ async function presignPut(p: {
     'PUT',
     p.key,
     params.toString(),
-    `host:${p.host}\n`,
-    'host',
+    `content-type:${p.contentType}\nhost:${p.host}\n`,
+    'content-type;host',
     'UNSIGNED-PAYLOAD',
   ].join('\n');
 

@@ -494,7 +494,7 @@ proposed → funded(전원 선주문 결제 완료) → active → settled(완�
 
 #### WP3 — 전환일 묶음 (PG 실키 · 통신판매업 · 기프티콘 B2B · 자문 ⓐⓓ 후)
 - **-1 (착수 조건)** WP2 미확인 구간(승인→paid→운영자 환불) 실기기 1회 왕복 — 위 WP2 행 참조. 이걸 건너뛰고 실키로 바꾸지 않는다
-- **0 (가장 먼저)** `createStage2PgClient` 라우팅과 `createMockPgClient` 사용처 삭제 → 토스 클라이언트 단독. 앱 `confirmGiftPaymentMock`(내기) 도 함께 정리. `feat/toss-sandbox` 브랜치를 master 에 병합
+- **0 (가장 먼저)** `createStage2PgClient` 라우팅과 `createMockPgClient` 사용처 삭제 → 토스 클라이언트 단독. 앱 `confirmGiftPaymentMock`(내기) 도 함께 정리. **모의 본인확인 `createMockIdentityClient`(`verify-identity`) 도 같은 배포에서 삭제** — 3c PASS 실연동 전이면 본인확인이 필요한 경로(내기)를 닫아 둔다. `feat/toss-sandbox` 브랜치를 master 에 병합
 - **D13** 응원 한잔 기부 제거 (§9.2-2 표) + 상품권 실구현 (§9.2-3)
 - 3a PG 실키(`live_sk_`) + `docs/pay.html` 클라이언트 키 교체 · 3b `createGifticonClient` 실구현(B2B 계약 후) + `gift/[id].tsx` 바코드 표시(`my_gift_voucher` RPC) · 3c 본인확인(PASS) 실연동(⑤b 와 묶음)
 - 앱 mock 문구 13곳 교체 + **10-3② 철회 제한 고지**(confirm 스텝) + 약관 위탁 표 실제 상호 + 10-5 공제율
