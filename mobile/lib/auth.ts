@@ -95,7 +95,11 @@ export async function signInWithGoogle() {
   //   그래서 창을 열기 전부터 결과 주소를 따로 받아 두고, dismiss 면 잠깐 더 기다려 그 주소를 쓴다.
   let lateRedirectUrl: string | null = null;
   let onLateRedirect: ((url: string) => void) | null = null;
+  // 진단용 — 받은 주소 앞부분(코드·토큰 제외)과 개수. 실패 안내 문구에 붙인다 (로그인 전이라 오류 표에 못 씀)
+  const seenUrlHeads: string[] = [];
+  const openedAt = Date.now();
   const redirectSubscription = Linking.addEventListener('url', ({ url }) => {
+    seenUrlHeads.push(url.split(/[?#]/)[0]);
     if (!url.startsWith(redirectUrl)) return;
     lateRedirectUrl = url;
     onLateRedirect?.(url);
@@ -120,8 +124,9 @@ export async function signInWithGoogle() {
   if (result.type === 'cancel') throw new Error('CANCELLED');
   if (!returnedUrl) {
     // 원인 추적용 기록 — 주소(코드 포함)는 남기지 않고 결과 종류만
-    reportError(new Error('google_login_no_redirect'), { resultType: result.type, platform: Platform.OS });
-    throw new Error('로그인 중 오류가 발생했습니다.');
+    const diag = `${result.type}·${((Date.now() - openedAt) / 1000).toFixed(1)}s·url${seenUrlHeads.length}:${seenUrlHeads[0] ?? '-'}·redirect:${redirectUrl}`;
+    reportError(new Error('google_login_no_redirect'), { diag, platform: Platform.OS });
+    throw new Error(`로그인 중 오류가 발생했습니다.\n(${diag})`);
   }
 
   {
