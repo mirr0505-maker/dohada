@@ -58,14 +58,25 @@ Deno.serve(async (req) => {
 
   const nowIso = new Date().toISOString();
 
-  // 1) 개인정보(PII) 즉시 삭제 — 본인 데이터만
-  await service.from('user_verifications').delete().eq('user_id', uid);   // 생년월일·전화·DI
-  await service.from('device_tokens').delete().eq('user_id', uid);        // 푸시 토큰
-  await service.from('user_interests').delete().eq('user_id', uid);       // 관심 분야
-  await service.from('notification_prefs').delete().eq('user_id', uid);   // 알림 설정
-  await service.from('notification_queue').delete().eq('user_id', uid);   // 알림함/큐
-  await service.from('blocks').delete().or(`blocker_id.eq.${uid},blocked_id.eq.${uid}`);  // 🚀 양방향 차단 레코드 삭제
+  // 각 단계가 실패하면 ban 전에 멈춘다 — 사용자가 다시 시도할 수 있게 (반쯤 지워진 채로 잠기지 않게)
+  const incomplete = (step: string, err: unknown) => {
+    console.error(`delete-account ${step}`, err);
+    return json(500, { error: 'delete_incomplete' });
+  };
 
+  // 1) 개인정보(PII) 즉시 삭제 — 본인 데이터만
+  const piiSteps: [string, PromiseLike<{ error: unknown }>][] = [
+    ['user_verifications', service.from('user_verifications').delete().eq('user_id', uid)],   // 생년월일·전화·DI
+    ['device_tokens', service.from('device_tokens').delete().eq('user_id', uid)],             // 푸시 토큰
+    ['user_interests', service.from('user_interests').delete().eq('user_id', uid)],           // 관심 분야
+    ['notification_prefs', service.from('notification_prefs').delete().eq('user_id', uid)],   // 알림 설정
+    ['notification_queue', service.from('notification_queue').delete().eq('user_id', uid)],   // 알림함/큐
+    ['blocks', service.from('blocks').delete().or(`blocker_id.eq.${uid},blocked_id.eq.${uid}`)],  // 🚀 양방향 차단 레코드 삭제
+  ];
+  for (const [step, query] of piiSteps) {
+    const { error } = await query;   // 순서대로 하나씩 실행 (쿼리 빌더는 await 시점에 요청을 보낸다)
+    if (error) return incomplete(step, error);
+  }
 
   // 2) users 익명화 — 공유 콘텐츠 작성자가 자동으로 "탈퇴한 사람" 이 됨
   const { error: anonErr } = await service.from('users').update({
@@ -75,13 +86,17 @@ Deno.serve(async (req) => {
     avatar_url: null,
     deleted_at: nowIso,
   }).eq('id', uid);
-  if (anonErr) return json(500, { error: 'anonymize_failed', detail: anonErr.message });
+  if (anonErr) {
+    console.error('delete-account anonymize', anonErr);
+    return json(500, { error: 'anonymize_failed' });
+  }
 
   // 3) 진행 중 도전 종료 — 활성 멤버십에 gave_up_at set (proofs·박제는 그대로 보존)
-  await service.from('challenge_members')
+  const { error: memberErr } = await service.from('challenge_members')
     .update({ gave_up_at: nowIso })
     .eq('user_id', uid)
     .is('gave_up_at', null);
+  if (memberErr) return incomplete('challenge_members', memberErr);
 
   // 4) auth — 하드삭제(cascade) 대신 ban + PII 스크럽
   //    4a) ban (핵심): 같은 소셜 계정 재로그인 영구 차단. 다른 계정으론 신규 가입 가능.

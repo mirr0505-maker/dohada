@@ -172,7 +172,17 @@ Deno.serve(async (req) => {
     })
     .select('id, amount')
     .single();
-  if (insErr) return json(500, { error: insErr.message });
+  if (insErr) {
+    // DB 가 한도를 최종 판정한다 (0096) — 동시 요청이 위 사전 확인을 함께 통과한 경우 같은 사유로 안내
+    if (insErr.code === '23505' && String(insErr.message ?? '').includes('uniq_gift_orders_one_bet')) {
+      return json(409, { error: 'bet_already_exists' });
+    }
+    if (String(insErr.message ?? '').includes('gift_daily_limit_exceeded')) {
+      return json(403, { error: 'daily_limit_exceeded' });
+    }
+    console.error('create-gift-order insert', insErr);
+    return json(500, { error: 'internal_error' });
+  }
 
   await recordGiftEvent(service, { orderId: order.id, from: null, to: 'created', actorId: user.id, actorRole: 'sender' });
   return json(200, { orderId: order.id, amount: order.amount });

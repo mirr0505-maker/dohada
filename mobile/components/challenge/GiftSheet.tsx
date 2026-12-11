@@ -36,6 +36,7 @@ const REASON_LABEL: Record<string, string> = {
   self_cheer_not_allowed: '나에게는 보낼 수 없어요.',
   daily_limit_exceeded: '응원 한잔은 하루 3건까지 보낼 수 있어요.',
   amount_mismatch: '결제 금액이 맞지 않아 취소했어요.',
+  internal_error: '잠시 후 다시 시도해주세요.',
 };
 
 export function GiftSheet({

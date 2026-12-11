@@ -77,7 +77,10 @@ Deno.serve(async (req) => {
     di: identity.di,
     verified_at: new Date().toISOString(),
   });
-  if (upsertErr) return json(500, { error: upsertErr.message });
+  if (upsertErr) {
+    console.error('verify-identity upsert', upsertErr);
+    return json(500, { error: 'internal_error' });
+  }
 
   // 성인 여부는 저장값 기반 SQL 단일 소스로 판정 (클라 재계산 금지)
   const { data: isAdult } = await service.rpc('is_adult_verified', { p_user_id: user.id });

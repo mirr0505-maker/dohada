@@ -80,7 +80,7 @@ Deno.serve(async (req) => {
     .limit(500);
   if (pErr) {
     console.error('[flush] pending fetch failed', pErr);
-    return new Response(JSON.stringify({ error: pErr.message }), { status: 500 });
+    return new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 });
   }
   if (!pending || pending.length === 0) {
     return new Response(JSON.stringify({ processed: 0 }), { status: 200 });
