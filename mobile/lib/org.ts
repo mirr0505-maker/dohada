@@ -80,7 +80,8 @@ export async function setJoinCode(challengeId: string, code: string): Promise<vo
 }
 
 export type JoinMemberOnlyResult =
-  | 'joined' | 'already_member' | 'wrong_code' | 'ended' | 'locked' | 'gave_up' | 'not_member_only';
+  | 'joined' | 'already_member' | 'wrong_code' | 'ended' | 'locked' | 'gave_up' | 'not_member_only'
+  | 'adult_required';   // 0094: 내기 설정된 방은 성인 본인인증자만
 
 // 코드로 합류. 실패 사유는 문자열로 돌려준다(joinMemberOnlyMessage 로 안내 문구).
 export async function joinMemberOnly(challengeId: string, code: string): Promise<JoinMemberOnlyResult> {
@@ -99,6 +100,7 @@ export function joinMemberOnlyMessage(result: JoinMemberOnlyResult): string | nu
     case 'locked': return '지금은 새로 합류할 수 없는 하다예요.';
     case 'gave_up': return '그만둔 하다에는 다시 합류할 수 없어요.';
     case 'not_member_only': return '참여 코드가 필요한 하다가 아니에요.';
+    case 'adult_required': return '내기가 걸린 하다는 성인 본인인증 후 합류할 수 있어요.';
   }
 }
 

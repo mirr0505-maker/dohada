@@ -13,7 +13,7 @@
 // @ts-nocheck — Deno 글로벌
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { paymentMatchesOrder } from '../_shared/payments/verifyPayment.ts';
+import { paymentMatchesOrder, precheckConfirm } from '../_shared/payments/verifyPayment.ts';
 import { canTransition } from '../_shared/payments/giftStateMachine.ts';
 import { createMockPgClient, createTossPgClient, createStage2PgClient } from '../_shared/payments/providers.ts';
 import { recordGiftEvent } from '../_shared/payments/audit.ts';
@@ -74,11 +74,16 @@ Deno.serve(async (req) => {
   // 1. 주문 로드 — 결제자 본인만 승인 요청 가능
   const { data: order } = await service
     .from('gift_orders')
-    .select('id, sender_id, amount, status, product_tier, recipient_id')
+    .select('id, sender_id, amount, status, product_tier, recipient_id, pg_payment_key')
     .eq('id', orderId)
     .maybeSingle();
   if (!order) return json(404, { error: 'order_not_found' });
   if (order.sender_id !== user.id) return json(403, { error: 'not_order_owner' });
+
+  // 1-1. 상태 사전 판정 — PG 를 부르기 전에 거른다 (재요청 시 중복 처리 방지)
+  const precheck = precheckConfirm(order, paymentKey);
+  if (precheck.action === 'already_paid') return json(200, { status: 'paid' });
+  if (precheck.action === 'reject') return json(409, { error: precheck.reason });
 
   // 2. PG 승인 + 대조 (금액 위변조 방어의 핵심)
   //   금액은 DB 주문 금액을 보낸다 — 결제 페이지가 다른 금액으로 결제했다면 토스가 승인을 거부한다

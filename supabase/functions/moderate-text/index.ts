@@ -15,6 +15,7 @@
 //
 // @ts-nocheck — Deno globals
 
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   containsMoneyAmount, parseModerationVerdict, buildSystemPrompt,
   type ModerationMode,
@@ -24,6 +25,9 @@ const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 
 const MODEL = 'claude-haiku-4-5';
 
+// 검수 입력 상한 — 앱의 가장 긴 입력(완주 이야기 여러 칸 합계 ≈6,500자)보다 넉넉하게
+const MAX_CONTENT_LENGTH = { text: 8000, pledge: 500 } as const;
+
 Deno.serve(async (req) => {
   if (req.method !== 'POST') {
     return json({ error: 'Method Not Allowed' }, 405);
@@ -32,6 +36,16 @@ Deno.serve(async (req) => {
   if (!ANTHROPIC_API_KEY) {
     return json({ error: 'ANTHROPIC_API_KEY not configured' }, 500);
   }
+
+  // 로그인 사용자만 — 게이트웨이 JWT 검증은 공개 anon 키로도 통과하므로 실제 사용자인지 여기서 확인한다
+  const authHeader = req.headers.get('Authorization') ?? '';
+  const authClient = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_ANON_KEY')!,
+    { global: { headers: { Authorization: authHeader } } },
+  );
+  const { data: { user } } = await authClient.auth.getUser();
+  if (!user) return json({ error: 'Unauthorized' }, 401);
 
   let body: { mode?: ModerationMode; content?: string };
   try {
@@ -45,6 +59,9 @@ Deno.serve(async (req) => {
 
   if (!content) {
     return json({ verdict: 'block', reason: '내용이 비어있어요.', category: null });
+  }
+  if (content.length > MAX_CONTENT_LENGTH[mode]) {
+    return json({ verdict: 'block', reason: '글이 너무 길어요. 조금 줄여서 다시 올려주세요.', category: null });
   }
 
   // 다짐 빠른 차단: 명시적 금액이 보이면 Claude 호출 없이 즉시 block (이중 방어의 1차)

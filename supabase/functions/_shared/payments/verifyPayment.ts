@@ -30,3 +30,22 @@ export function paymentMatchesOrder(order: OrderForPayment, pg: PgConfirmResult)
   }
   return { ok: true };
 }
+
+// 🚀 승인 요청 사전 판정 — PG 를 부르기 전에 주문 상태로 먼저 거른다 (순수 함수)
+// 왜: 이미 paid 인 주문에 승인 요청이 다시 오면 PG 를 부르지 않아야 한다.
+//     (PG 재호출 → 대조 실패 → 취소 경로를 타면 주문은 paid 인데 결제는 취소된 상태가 될 수 있다)
+//   - paid + 같은 결제키 = 재요청(네트워크 재시도 등) → 그대로 성공 응답 (멱등)
+//   - created 외 나머지 = 승인 대상 아님 → PG 호출 없이 거부
+export type ConfirmPrecheck =
+  | { action: 'proceed' }               // created — PG 승인 진행
+  | { action: 'already_paid' }          // 재요청 — PG 호출 없이 200
+  | { action: 'reject'; reason: 'not_confirmable' };
+
+export function precheckConfirm(
+  order: { status: string; pg_payment_key: string | null },
+  paymentKey: string,
+): ConfirmPrecheck {
+  if (order.status === 'created') return { action: 'proceed' };
+  if (order.status === 'paid' && order.pg_payment_key === paymentKey) return { action: 'already_paid' };
+  return { action: 'reject', reason: 'not_confirmable' };
+}

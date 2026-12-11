@@ -3,7 +3,8 @@
 // 호출: supabase.functions.invoke('claim-gift', { body: { orderId, action: 'receive' | 'donate' } })
 //
 // 흐름 (발급은 이 시점에 — 기프티콘 유효기간 + 기부 선택분 발급 낭비 방지):
-//   받기:   paid ─(발급)→ issued → delivered (voucherRef 반환, 앱 내 바코드 표시)
+//   받기:   paid → issued(선점) ─(발급)→ delivered (voucherRef 반환, 앱 내 바코드 표시)
+//           선점을 먼저 하는 이유: 재요청이 겹쳐도 한 요청만 발급까지 간다 (중복 발급 방지)
 //           발급 실패 → issue_failed → auto_refund (보낸 사람에게 환불 — 0033 트리거가 통지)
 //   기부:   paid → donated (기부 풀 — 4절 기부 허브)
 //   결과는 0033 트리거가 보낸 사람에게 피드백 알림 ("받았어요 ☕ / 기부로 돌렸어요 💚")
@@ -16,7 +17,7 @@
 // @ts-nocheck — Deno 글로벌
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { validateClaim, validateBetClaim } from '../_shared/payments/claimPolicy.ts';
+import { validateClaim, validateBetClaim, resolveBetOutcome } from '../_shared/payments/claimPolicy.ts';
 import { canTransition } from '../_shared/payments/giftStateMachine.ts';
 import { computeSelfBetOutcome } from '../_shared/payments/betOutcome.ts';
 import { createMockPgClient, createMockGifticonClient, createTossPgClient, createStage2PgClient } from '../_shared/payments/providers.ts';
@@ -127,8 +128,21 @@ Deno.serve(async (req) => {
   // 🚀 내기(나와의 내기/다인): 기부 모드 × 완주 결과로 허용 액션 판정 (서버 권위 — 받기/기부/환불 백도어 차단)
   if (order.order_type === 'bet') {
     // 포기(실패 인증)면 종료일과 무관하게 즉시 '실패'로 판정 — 능동적 실패 인정 (받기는 어차피 불가)
-    const outcome = gaveUp ? 'failed' : await selfBetOutcome(service, order.challenge_id, order.recipient_id);
-    const verdict = validateBetClaim(order.donation_mode, outcome, action);
+    //   단, 요청 값만 믿지 않고 실제 포기 기록(gave_up_at)과 성공 여부를 서버에서 확인한다
+    const computedOutcome = await selfBetOutcome(service, order.challenge_id, order.recipient_id);
+    let memberGaveUpAt: string | null = null;
+    if (gaveUp === true) {
+      const { data: member } = await service
+        .from('challenge_members')
+        .select('gave_up_at')
+        .eq('challenge_id', order.challenge_id)
+        .eq('user_id', order.recipient_id)
+        .maybeSingle();
+      memberGaveUpAt = member?.gave_up_at ?? null;
+    }
+    const resolved = resolveBetOutcome({ claimedGaveUp: gaveUp === true, memberGaveUpAt, computedOutcome });
+    if (!resolved.ok) return json(403, { error: resolved.reason });
+    const verdict = validateBetClaim(order.donation_mode, resolved.outcome, action);
     if (!verdict.ok) return json(403, { error: verdict.reason });
   } else {
     // 응원 한잔 — receive/donate 만 (refund 없음)
@@ -136,29 +150,58 @@ Deno.serve(async (req) => {
     if (!verdict.ok) return json(403, { error: verdict.reason });
   }
 
+  // 다른 요청이 먼저 처리한 경우(concurrent_transition)는 서버 오류가 아니라 409 로 돌려준다
+  const isConcurrent = (e: unknown) => e instanceof Error && e.message === 'concurrent_transition';
+
   // 기부하기 — 발급 없이 기부 풀로
   if (action === 'donate') {
-    await transition('paid', 'donated', {}, 'recipient', gaveUp ? 'gave_up' : null);
+    try {
+      await transition('paid', 'donated', {}, 'recipient', gaveUp ? 'gave_up' : null);
+    } catch (e) {
+      if (isConcurrent(e)) return json(409, { error: 'not_claimable' });
+      throw e;
+    }
     return json(200, { status: 'donated' });
   }
 
   // 환불 — 서약(pledge) 모드 미완주 정산. 발급 실패(auto_refund)와 구분되는 정산 환불(refunded)
   if (action === 'refund') {
     await pg.cancel(order.pg_payment_key ?? '', 'bet_pledge_refund');
-    await transition('paid', 'refunded', {}, 'recipient', 'bet_pledge_refund');
+    try {
+      await transition('paid', 'refunded', {}, 'recipient', 'bet_pledge_refund');
+    } catch (e) {
+      if (isConcurrent(e)) return json(409, { error: 'not_claimable' });
+      throw e;
+    }
     return json(200, { status: 'refunded' });
   }
 
-  // 내가 받기 — 이 시점에 발급, 실패하면 자동 환불
+  // 내가 받기 — 먼저 issued 로 선점(한 요청만 성공) → 발급 → 교환권 기록 → delivered
   try {
-    const { voucherRef } = await gifticon.issue(order.product_tier, order.recipient_id);
-    await transition('paid', 'issued', { voucher_ref: voucherRef });
-    await transition('issued', 'delivered', {}, 'system');
-    return json(200, { status: 'delivered', voucherRef });
+    await transition('paid', 'issued');
+  } catch (e) {
+    if (isConcurrent(e)) return json(409, { error: 'not_claimable' });
+    throw e;
+  }
+
+  let voucherRef: string;
+  try {
+    ({ voucherRef } = await gifticon.issue(order.product_tier, order.recipient_id));
   } catch (_issueErr) {
-    await transition('paid', 'issue_failed', { fail_reason: 'gifticon_issue_failed' }, 'system', 'gifticon_issue_failed');
+    await transition('issued', 'issue_failed', { fail_reason: 'gifticon_issue_failed' }, 'system', 'gifticon_issue_failed');
     await pg.cancel(order.pg_payment_key ?? '', 'gifticon_issue_failed');
     await transition('issue_failed', 'auto_refund', {}, 'system', 'gifticon_issue_failed');
     return json(502, { status: 'auto_refund', error: 'gifticon_issue_failed' });
   }
+
+  // 교환권 기록 — 상태는 그대로(issued), 선점한 행에만
+  const { error: voucherErr } = await service
+    .from('gift_orders')
+    .update({ voucher_ref: voucherRef, updated_at: new Date().toISOString() })
+    .eq('id', orderId)
+    .eq('status', 'issued');
+  if (voucherErr) throw new Error(voucherErr.message);
+
+  await transition('issued', 'delivered', {}, 'system');
+  return json(200, { status: 'delivered', voucherRef });
 });

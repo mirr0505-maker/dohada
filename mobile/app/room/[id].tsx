@@ -792,15 +792,21 @@ export default function ChallengeRoom() {
           text: '실패 인증', style: 'destructive',
           onPress: async () => {
             setBetBusy(true);
+            // 포기 기록을 먼저 남긴다 — 서버가 이 기록을 확인한 뒤에만 실패 정산을 해 준다
             try {
-              await claimGift(myBet.id, action, true);   // gaveUp=true → 즉시 실패 정산
               await giveUpMembership({ challengeId: challenge.id, userId: myUserId! });
-              haptic.warning();
-              router.replace('/(tabs)/home');
             } catch (e: any) {
               Alert.alert('포기 실패', e?.message ?? String(e));
               setBetBusy(false);
+              return;
             }
+            try {
+              await claimGift(myBet.id, action, true);   // gaveUp=true → 즉시 실패 정산
+              haptic.warning();
+            } catch {
+              Alert.alert('정산 실패', '포기는 기록됐지만 내기 정산을 마치지 못했어요.\n운영팀에 문의해 주세요.');
+            }
+            router.replace('/(tabs)/home');
           },
         },
       ],

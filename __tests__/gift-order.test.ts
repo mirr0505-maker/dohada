@@ -10,7 +10,7 @@ import {
 import {
   validateCreateOrder, DAILY_CHEER_LIMIT, type CreateOrderContext,
 } from '../supabase/functions/_shared/payments/orderPolicy.ts';
-import { paymentMatchesOrder } from '../supabase/functions/_shared/payments/verifyPayment.ts';
+import { paymentMatchesOrder, precheckConfirm } from '../supabase/functions/_shared/payments/verifyPayment.ts';
 import { createMockPgClient, createMockGifticonClient } from '../supabase/functions/_shared/payments/providers.ts';
 import { validateClaim } from '../supabase/functions/_shared/payments/claimPolicy.ts';
 
@@ -30,7 +30,7 @@ test('상태머신 — 허용된 전이만 통과 (전수)', () => {
   const ALLOWED = new Set([
     'created->paid', 'created->pay_failed', 'created->canceled',
     'paid->issued', 'paid->issue_failed', 'paid->donated', 'paid->auto_refund', 'paid->refunded',
-    'issued->delivered',
+    'issued->delivered', 'issued->issue_failed',
     'delivered->redeemed',
     'issue_failed->auto_refund',
   ]);
@@ -161,6 +161,28 @@ test('결제 대조 — 이미 처리된 주문 재승인 거부 (중복 결제 
 test('결제 대조 — PG 미승인(DONE 아님) 거부', () => {
   const v = paymentMatchesOrder(order, { orderId: 'order-1', amount: 5_000, status: 'FAILED' });
   assert.deepEqual(v, { ok: false, reason: 'pg_not_done' });
+});
+
+// ─── 승인 사전 판정: PG 호출 전 상태 거르기 ─────────────
+test('승인 사전 판정 — created 만 PG 승인 진행', () => {
+  assert.deepEqual(precheckConfirm({ status: 'created', pg_payment_key: null }, 'KEY-1'), { action: 'proceed' });
+});
+
+test('승인 사전 판정 — paid + 같은 결제키 재요청은 PG 호출 없이 성공 (멱등)', () => {
+  assert.deepEqual(precheckConfirm({ status: 'paid', pg_payment_key: 'KEY-1' }, 'KEY-1'), { action: 'already_paid' });
+});
+
+test('승인 사전 판정 — paid + 다른 결제키, 그 외 상태는 PG 호출 없이 거부', () => {
+  assert.deepEqual(
+    precheckConfirm({ status: 'paid', pg_payment_key: 'KEY-1' }, 'KEY-2'),
+    { action: 'reject', reason: 'not_confirmable' },
+  );
+  for (const status of ['issued', 'delivered', 'donated', 'auto_refund', 'refunded', 'pay_failed', 'canceled']) {
+    assert.deepEqual(
+      precheckConfirm({ status, pg_payment_key: 'KEY-1' }, 'KEY-1'),
+      { action: 'reject', reason: 'not_confirmable' }, `status=${status}`,
+    );
+  }
 });
 
 // ─── Mock 제공자 (Edge Function 이 쓰는 동작 그대로) ──────
