@@ -79,9 +79,6 @@ export const supabase = createClient(
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,
-      // PKCE — 로그인 결과가 토큰이 아니라 1회용 코드로 돌아온다. 코드는 이 기기에 저장된
-      // 검증값 없이는 세션으로 못 바꾸므로, 같은 스킴을 등록한 다른 앱이 가로채도 쓸 수 없다.
-      flowType: 'pkce',
     },
   },
 );

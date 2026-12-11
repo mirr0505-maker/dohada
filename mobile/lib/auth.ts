@@ -90,12 +90,47 @@ export async function signInWithGoogle() {
   const result = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
 
   if (result.type === 'success') {
-    // PKCE — 돌아온 주소의 1회용 code 를 이 기기의 검증값과 함께 세션으로 교환
-    const params = Linking.parse(result.url).queryParams || {};
-    const code = params.code as string | undefined;
-    if (!code) throw new Error('인증 정보를 파싱할 수 없습니다.');
-    const { data: sessionData, error: sessionError } = await supabase.auth.exchangeCodeForSession(code);
-    if (sessionError) throw sessionError;
+    // result.url 에서 access_token, refresh_token 혹은 code 추출
+    const urlObj = Linking.parse(result.url);
+    const params = urlObj.queryParams || {};
+    
+    let accessToken = params.access_token as string;
+    let refreshToken = params.refresh_token as string;
+
+    // 만약 해시 파라미터(#)에 토큰이 들어있는 경우 파싱
+    if (!accessToken && result.url.includes('#')) {
+      const hash = result.url.split('#')[1];
+      const chunks = hash.split('&');
+      const hashParams: Record<string, string> = {};
+      for (const chunk of chunks) {
+        const [k, v] = chunk.split('=');
+        if (k && v) {
+          hashParams[k] = decodeURIComponent(v);
+        }
+      }
+      accessToken = hashParams.access_token;
+      refreshToken = hashParams.refresh_token;
+    }
+
+    let sessionData;
+    if (accessToken) {
+      const { data: sData, error: sessionError } = await supabase.auth.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken || '',
+      });
+      if (sessionError) throw sessionError;
+      sessionData = sData;
+    } else {
+      // 만약 PKCE flow 로 code 가 넘어온 경우
+      const code = params.code as string;
+      if (code) {
+        const { data: sData, error: sessionError } = await supabase.auth.exchangeCodeForSession(code);
+        if (sessionError) throw sessionError;
+        sessionData = sData;
+      } else {
+        throw new Error('인증 정보를 파싱할 수 없습니다.');
+      }
+    }
 
     const user = sessionData?.user;
     let isNewUser = false;
