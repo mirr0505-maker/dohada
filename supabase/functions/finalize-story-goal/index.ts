@@ -110,7 +110,10 @@ Deno.serve(async (req) => {
       .select('id, challenge_id, user_id')
       .is('succeeded', null)
       .limit(BACKFILL_BATCH);
-    if (error) return json(500, { error: error.message });
+    if (error) {
+      console.error('finalize-story-goal backfill select', error);
+      return json(500, { error: 'internal_error' });
+    }
     let processed = 0;
     let failed = 0;
     for (const story of stories ?? []) {
@@ -147,6 +150,7 @@ Deno.serve(async (req) => {
   try {
     return json(200, await finalizeStory(service, story));
   } catch (e) {
-    return json(500, { error: (e as Error).message });
+    console.error('finalize-story-goal', e);
+    return json(500, { error: 'internal_error' });
   }
 });

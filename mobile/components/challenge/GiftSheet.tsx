@@ -38,6 +38,7 @@ const REASON_LABEL: Record<string, string> = {
   amount_mismatch: '결제 금액이 맞지 않아 취소했어요.',
   pg_not_done: '결제가 승인되지 않았어요.',
   pg_unreachable: '결제 확인이 지연되고 있어요. 잠시 후 한잔 내역을 확인해 주세요.',
+  internal_error: '잠시 후 다시 시도해주세요.',
 };
 
 export function GiftSheet({

@@ -38,6 +38,7 @@ const REASON_LABEL: Record<string, string> = {
   bet_challenge_finished: '이미 종료된 하다에는 걸 수 없어요.',
   bet_already_exists: '이미 이 하다에 한잔을 걸어두었어요.',
   amount_mismatch: '결제 금액이 맞지 않아 취소했어요.',
+  internal_error: '잠시 후 다시 시도해주세요.',
 };
 
 export function BetSheet({ visible, onClose, challengeId, myUserId, fixedTier = null, fixedMode = null }: Props) {
