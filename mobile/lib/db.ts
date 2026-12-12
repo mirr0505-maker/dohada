@@ -81,143 +81,66 @@ export async function fetchFellowProofs(myUserId: string, limit = 10): Promise<F
 }
 
 // ─── 내 챌린지 목록 (홈) ───────────────────────────────
-// RLS 가 멤버인 챌린지만 보여줌. challenge_members(count) 로 멤버 수 같이.
-// myUserId 전달 시 본인이 포기(gave_up_at) 한 챌린지는 hide (soft delete 패턴).
+// 🚀 0102: 홈·내 하다 공용 카드 요약 RPC. 내가 활성 멤버인 방마다 한 줄(행 수 = 내 방 수).
+//   방 크기만큼 행을 받아 클라에서 세던 방식은 max rows(1,000)에서 조용히 잘려 숫자가 틀어졌다.
+//   '오늘' 범위는 사용자 하루 기준선(0077)이라 클라가 넘긴다.
+async function fetchHomeCardRows(): Promise<any[]> {
+  const { startUtc, endUtc } = getTodayRange();
+  const { data, error } = await supabase.rpc('my_home_cards', {
+    p_today_start: startUtc, p_today_end: endUtc,
+  });
+  if (error) throw error;
+  return (data ?? []) as any[];
+}
+
+// 연속 인증 일수 — 오늘 인증 전이면 어제부터 거꾸로 센다.
+//   하루 물러나기는 ms 가 아니라 날짜 문자열로 (서머타임 전환일에 하루가 겹치거나 건너뛴다).
+function streakFromDates(dates: string[]): number {
+  const set = new Set(dates);
+  const prevDay = (d: string) => new Date(Date.parse(d + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10);
+  let cursor = toLocalDateStr(new Date().toISOString());
+  if (!set.has(cursor)) cursor = prevDay(cursor);
+  let streak = 0;
+  while (set.has(cursor)) {
+    streak += 1;
+    cursor = prevDay(cursor);
+  }
+  return streak;
+}
+
+// 홈 카드 행 → 공통 필드 (내 하다 목록·홈 상세 공용)
+function mapHomeCardBase(c: any): ChallengeWithCount {
+  const myDates: string[] = c.my_dates ?? [];
+  return {
+    id: c.id,
+    creator_id: c.creator_id,
+    title: c.title,
+    description: c.description ?? null,
+    kind: (c.kind ?? 'closed') as ChallengeKind,
+    start_date: c.start_date,
+    end_date: c.end_date,
+    created_at: c.created_at,
+    // 활성 멤버 중 주최자(role='host', 0069) 제외 — 방 화면·광장과 같은 기준 (RPC 가 셈)
+    member_count: Number(c.member_count) || 0,
+    is_today_checked: !!c.is_today_checked,
+    my_streak: streakFromDates(myDates),   // 홈 카드 'N일 연속' 배지
+    my_role: (c.my_role ?? 'member') as ChallengeMemberRole,   // 🚀 0069
+    host_tier: (c.host_tier ?? 'individual') as ChallengeWithCount['host_tier'],   // 🚀 0058: 무대 표식
+    host_label: c.host_label ?? null,
+    has_new_chat: !!c.has_new_chat,   // 솔로 방은 RPC 가 항상 false
+    has_new_log: !!c.has_new_log,
+    goal_type: (c.goal_type ?? 'cadence') as ChallengeGoalType,   // 🚀 0041
+    target_count: c.target_count ?? null,
+    my_proof_count: Number(c.my_proof_count) || 0,
+    reference_count: c.reference_count ?? 0,   // 🚀 0050: 따라하기 참조 횟수
+    gave_up_at: c.gave_up_at ?? null,
+  };
+}
+
+// RLS 가 open 챌린지를 비멤버에도 보여주므로, 목록은 RPC 가 '내 활성 멤버십' 기준으로 고른다.
 export async function fetchMyChallenges(myUserId?: string): Promise<ChallengeWithCount[]> {
   if (!myUserId) return [];
-
-  // 1. 본인이 멤버인 (그리고 포기 X) challenge_id 만 먼저 추림
-  //    RLS 가 open 챌린지를 비멤버에도 SELECT 허용하기 때문에 명시적 필터 필요.
-  const { data: memberships, error: mErr } = await supabase
-    .from('challenge_members')
-    .select('challenge_id, role')   // 🚀 0069: role='host' = 조직 하다 주최자 (인증 의무·진행 배지 없음)
-    .eq('user_id', myUserId)
-    .is('gave_up_at', null);
-  if (mErr) throw mErr;
-  const ids = (memberships ?? []).map((m: any) => m.challenge_id);
-  if (!ids.length) return [];
-  const myRoleMap = new Map<string, ChallengeMemberRole>(
-    (memberships ?? []).map((m: any) => [m.challenge_id, (m.role ?? 'member') as ChallengeMemberRole]),
-  );
-
-  // 2. 그 챌린지들만 fetch
-  const { data, error } = await supabase
-    .from('challenges')
-    .select('*, challenge_members(count)')
-    .in('id', ids)
-    .order('created_at', { ascending: false });
-  if (error) throw error;
-
-  const { startUtc: todayStartUtc, endUtc: todayEndUtc } = getTodayRange();
-  const oneDayAgo = new Date(Date.now() - 86_400_000).toISOString();
-
-  // 3. 오늘 본인의 인증 데이터 가져오기 (KST 기준)
-  const { data: todayProofs } = await supabase
-    .from('proofs')
-    .select('challenge_id')
-    .in('challenge_id', ids)
-    .eq('user_id', myUserId)
-    .gte('created_at', todayStartUtc)
-    .lt('created_at', todayEndUtc);
-  const myTodayProofSet = new Set<string>();
-  for (const p of (todayProofs ?? []) as any[]) {
-    myTodayProofSet.add(p.challenge_id);
-  }
-
-  // 4. 연속 인증 일수 계산용 데이터 가져오기 (내 모든 인증글)
-  const { data: myAllProofs } = await supabase
-    .from('proofs')
-    .select('challenge_id, created_at, local_date')
-    .in('challenge_id', ids)
-    .eq('user_id', myUserId)
-    .order('created_at', { ascending: false });
-  const proofsMap = new Map<string, string[]>();
-  for (const p of (myAllProofs ?? []) as any[]) {
-    const arr = proofsMap.get(p.challenge_id) ?? [];
-    // 인증한 "날"은 서버가 저장한 local_date(0077, 작성자 기준 시간대)를 그대로 쓴다
-    arr.push(p.local_date ?? toLocalDateStr(p.created_at));
-    proofsMap.set(p.challenge_id, arr);
-  }
-
-  // 5. 최근 24시간 내 타인의 새 대화 및 새 기록 데이터 가져오기
-  //    + 🚀 0069: 방별 주최자(role='host') 수 — challenge_members(count) 에서 빼서 '함께 N명' 을 도전자만으로.
-  const [resNewChats, resNewLogs, resHosts] = await Promise.all([
-    supabase
-      .from('chat_messages')
-      .select('challenge_id')
-      .in('challenge_id', ids)
-      .neq('user_id', myUserId)
-      .gte('created_at', oneDayAgo),
-    supabase
-      .from('logs')
-      .select('challenge_id')
-      .in('challenge_id', ids)
-      .neq('user_id', myUserId)
-      .gte('created_at', oneDayAgo),
-    supabase
-      .from('challenge_members')
-      .select('challenge_id')
-      .in('challenge_id', ids)
-      .eq('role', 'host')
-  ]);
-
-  const hostCountMap = new Map<string, number>();
-  for (const h of (resHosts.data ?? []) as any[]) {
-    hostCountMap.set(h.challenge_id, (hostCountMap.get(h.challenge_id) ?? 0) + 1);
-  }
-
-  const hasNewChatSet = new Set<string>();
-  for (const c of (resNewChats.data ?? []) as any[]) {
-    hasNewChatSet.add(c.challenge_id);
-  }
-
-  const hasNewLogSet = new Set<string>();
-  for (const l of (resNewLogs.data ?? []) as any[]) {
-    hasNewLogSet.add(l.challenge_id);
-  }
-
-  // 스트릭 일자 비교는 내 기준 시간대(0077) — UTC slice 는 오전 9시까지 어제로 판정되는 오차.
-  //   하루 물러나기는 ms 가 아니라 날짜 문자열로 — 서머타임 전환일(23·25시간)에 하루가 겹치거나 건너뛴다.
-  const todayLocal = toLocalDateStr(new Date().toISOString());
-  const prevDay = (d: string) => new Date(Date.parse(d + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10);
-
-  return (data ?? []).map((c: any) => {
-    // Streak 계산
-    const myDates = proofsMap.get(c.id) ?? [];
-    const datesSet = new Set(myDates);   // 이미 날짜 문자열(local_date)
-    let streak = 0;
-    let cursor = todayLocal;
-    if (!datesSet.has(cursor)) cursor = prevDay(cursor);   // 오늘 인증 전이면 어제부터
-    while (datesSet.has(cursor)) {
-      streak += 1;
-      cursor = prevDay(cursor);
-    }
-
-    return {
-      id: c.id,
-      creator_id: c.creator_id,
-      title: c.title,
-      description: c.description,
-      kind: (c.kind ?? 'closed') as ChallengeKind,
-      start_date: c.start_date,
-      end_date: c.end_date,
-      created_at: c.created_at,
-      // 🚀 0069: 주최자는 도전자가 아니므로 '함께 N명' 에서 뺀다
-      member_count: Math.max(0, (c.challenge_members?.[0]?.count ?? 0) - (hostCountMap.get(c.id) ?? 0)),
-      is_today_checked: myTodayProofSet.has(c.id),
-      my_streak: streak,
-      my_role: myRoleMap.get(c.id) ?? 'member',   // 🚀 0069
-      host_tier: (c.host_tier ?? 'individual') as ChallengeWithCount['host_tier'],   // 🚀 0058: 내 하다 목록 HostBadge 근거
-      host_label: c.host_label ?? null,
-      has_new_chat: c.kind !== 'solo' && hasNewChatSet.has(c.id),
-      has_new_log: c.kind !== 'solo' && hasNewLogSet.has(c.id),
-      goal_type: (c.goal_type ?? 'cadence') as ChallengeGoalType,   // 🚀 0041
-      target_count: c.target_count ?? null,
-      my_proof_count: myDates.length,
-      reference_count: c.reference_count ?? 0,   // 🚀 0050: 따라하기 참조 횟수
-      gave_up_at: c.gave_up_at ?? null,
-    };
-  });
+  return (await fetchHomeCardRows()).map(mapHomeCardBase);
 }
 
 // ─── 알림함 (AppHeader 벨) ──────────────────────────────
@@ -321,171 +244,21 @@ export type MyChallengeDetail = ChallengeWithCount & {
 };
 
 export async function fetchMyChallengesWithDetails(myUserId: string): Promise<MyChallengeDetail[]> {
-  // 0. 본인 멤버십 챌린지 ID 추림 (포기 안 한 것만)
-  //    RLS 가 open 챌린지를 비멤버에도 SELECT 허용 → 명시적 필터 필요.
-  const { data: memberships, error: mErr } = await supabase
-    .from('challenge_members')
-    .select('challenge_id, role')   // 🚀 0069: role='host' = 조직 하다 주최자 (인증 의무·진행 배지 없음)
-    .eq('user_id', myUserId)
-    .is('gave_up_at', null);
-  if (mErr) throw mErr;
-  const myIds = (memberships ?? []).map((m: any) => m.challenge_id);
-  if (!myIds.length) return [];
-  const myRoleMap = new Map<string, ChallengeMemberRole>(
-    (memberships ?? []).map((m: any) => [m.challenge_id, (m.role ?? 'member') as ChallengeMemberRole]),
-  );
-
-  // 1. 본인 멤버 챌린지만 fetch
-  const { data: challenges, error } = await supabase
-    .from('challenges')
-    .select(`
-      *,
-      category:category_id(name, is_impact),
-      challenge_members(count)
-    `)
-    .in('id', myIds)
-    .order('created_at', { ascending: false });
-  if (error) throw error;
-  if (!challenges?.length) return [];
-
-  const filtered = challenges as any[];
-  const challengeIds = filtered.map(c => c.id);
-  const { startUtc: todayStartUtc, endUtc: todayEndUtc } = getTodayRange();
-
-  // 3. 오늘 인증한 멤버 수 (챌린지별) 및 본인의 오늘 인증 여부 판별 (KST 기준)
-  const { data: todayProofs } = await supabase
-    .from('proofs')
-    .select('challenge_id, user_id')
-    .in('challenge_id', challengeIds)
-    .gte('created_at', todayStartUtc)
-    .lt('created_at', todayEndUtc);
-  const todayCountMap = new Map<string, number>();
-  const myTodayProofSet = new Set<string>();
-  for (const p of (todayProofs ?? []) as any[]) {
-    todayCountMap.set(p.challenge_id, (todayCountMap.get(p.challenge_id) ?? 0) + 1);
-    if (p.user_id === myUserId) {
-      myTodayProofSet.add(p.challenge_id);
-    }
-  }
-
-  // 4. 본인 인증에 받은 응원 합계 (cheered 카드의 "응원 N개 받았어요")
-  //    같은 쿼리로 연속 인증 일수(홈 카드 'N일 연속' 배지)용 날짜도 함께 받는다.
-  const { data: myProofs } = await supabase
-    .from('proofs')
-    .select('challenge_id, created_at, local_date, cheers(count)')
-    .in('challenge_id', challengeIds)
-    .eq('user_id', myUserId);
-  const myCheersMap = new Map<string, number>();
-  const myProofCountMap = new Map<string, number>();   // 🚀 0041: 내 총 인증 수 (count 유형 진행도)
-  const myProofDatesMap = new Map<string, Set<string>>();   // 챌린지별 내가 인증한 '날' 집합
-  for (const p of (myProofs ?? []) as any[]) {
-    const cheers = p.cheers?.[0]?.count ?? 0;
-    myCheersMap.set(p.challenge_id, (myCheersMap.get(p.challenge_id) ?? 0) + cheers);
-    myProofCountMap.set(p.challenge_id, (myProofCountMap.get(p.challenge_id) ?? 0) + 1);
-    const dates = myProofDatesMap.get(p.challenge_id) ?? new Set<string>();
-    // 인증한 "날"은 서버가 저장한 local_date(0077, 작성자 기준 시간대)를 그대로 쓴다
-    dates.add(p.local_date ?? toLocalDateStr(p.created_at));
-    myProofDatesMap.set(p.challenge_id, dates);
-  }
-
-  // 연속 인증 일수 — fetchMyChallenges 와 같은 규칙.
-  //   하루 물러나기는 ms 가 아니라 날짜 문자열로 (서머타임 전환일에 하루가 겹치거나 건너뛴다).
-  const todayLocal = toLocalDateStr(new Date().toISOString());
-  const prevDay = (d: string) => new Date(Date.parse(d + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10);
-  const myStreak = (challengeId: string): number => {
-    const dates = myProofDatesMap.get(challengeId);
-    if (!dates) return 0;
-    let streak = 0;
-    let cursor = todayLocal;
-    if (!dates.has(cursor)) cursor = prevDay(cursor);   // 오늘 인증 전이면 어제부터
-    while (dates.has(cursor)) {
-      streak += 1;
-      cursor = prevDay(cursor);
-    }
-    return streak;
-  };
-
-  // 5. 멤버 top 5 (가입 순 — 시간의 흐름 톤)
-  //    + 🚀 0069: 방별 주최자(role='host') 수 — '동료 N/M 완료' 분모에서 빼려면 주최자 수를 알아야 한다.
-  //    + 최근 24시간 내 타인의 새 대화·새 기록 (홈 카드 '새 대화'·'새 기록' 마커).
-  //      홈은 가장 자주 여는 화면이라 세 쿼리를 직렬로 늘리지 않고 한 배치로 묶는다.
-  const oneDayAgo = new Date(Date.now() - 86_400_000).toISOString();
-  const [resMembers, resNewChats, resNewLogs] = await Promise.all([
-    supabase
-      .from('challenge_members')
-      .select('challenge_id, joined_at, role, users(id, nickname, avatar_url)')
-      .in('challenge_id', challengeIds)
-      .is('gave_up_at', null)
-      .order('joined_at', { ascending: true }),
-    supabase
-      .from('chat_messages')
-      .select('challenge_id')
-      .in('challenge_id', challengeIds)
-      .neq('user_id', myUserId)
-      .gte('created_at', oneDayAgo),
-    supabase
-      .from('logs')
-      .select('challenge_id')
-      .in('challenge_id', challengeIds)
-      .neq('user_id', myUserId)
-      .gte('created_at', oneDayAgo),
-  ]);
-  const members = resMembers.data;
-
-  const hasNewChatSet = new Set<string>();
-  for (const c of (resNewChats.data ?? []) as any[]) {
-    hasNewChatSet.add(c.challenge_id);
-  }
-  const hasNewLogSet = new Set<string>();
-  for (const l of (resNewLogs.data ?? []) as any[]) {
-    hasNewLogSet.add(l.challenge_id);
-  }
-
-  const topMembersMap = new Map<string, MyChallengeDetail['top_members']>();
-  const hostCountMap = new Map<string, number>();
-  for (const m of (members ?? []) as any[]) {
-    if (m.role === 'host') {
-      hostCountMap.set(m.challenge_id, (hostCountMap.get(m.challenge_id) ?? 0) + 1);
-      continue;   // 주최자는 도전자 얼굴 줄(top_members)에도 안 낀다
-    }
-    const arr = topMembersMap.get(m.challenge_id) ?? [];
-    if (arr.length < 5 && m.users) {
-      arr.push({ id: m.users.id, nickname: m.users.nickname, avatar_url: m.users.avatar_url });
-      topMembersMap.set(m.challenge_id, arr);
-    }
-  }
-
-  // 6. 합치기
-  return filtered.map(c => ({
-    id: c.id,
-    creator_id: c.creator_id,
-    title: c.title,
-    description: c.description ?? null,
+  if (!myUserId) return [];
+  return (await fetchHomeCardRows()).map(c => ({
+    ...mapHomeCardBase(c),
     kind: (c.kind ?? 'closed') as ChallengeKind,
-    start_date: c.start_date,
-    end_date: c.end_date,
-    created_at: c.created_at,
-    // 🚀 0069: 주최자는 도전자가 아니므로 '동료 N/M 완료' 분모에서 뺀다
-    member_count: Math.max(0, (c.challenge_members?.[0]?.count ?? 0) - (hostCountMap.get(c.id) ?? 0)),
-    is_impact: !!c.category?.is_impact,
-    category_name: c.category?.name ?? null,
-    today_check_count: todayCountMap.get(c.id) ?? 0,
-    my_cheers_count: myCheersMap.get(c.id) ?? 0,
-    top_members: topMembersMap.get(c.id) ?? [],
-    is_today_checked: myTodayProofSet.has(c.id),
+    description: c.description ?? null,
+    is_impact: !!c.is_impact,
+    category_name: c.category_name ?? null,
+    // 오늘 인증한 '사람 수'(활성·비주최자) — 기존 인증 글 수는 하루 다회 인증 시 분모를 넘었다
+    today_check_count: Number(c.today_check_count) || 0,
+    my_cheers_count: Number(c.my_cheers_count) || 0,   // 본인 인증에 받은 응원 합계 (cheered 카드용)
+    top_members: (c.top_members ?? []) as MyChallengeDetail['top_members'],   // 가입 순 앞 5명
+    is_today_checked: !!c.is_today_checked,
     goal_type: (c.goal_type ?? 'cadence') as ChallengeGoalType,
     target_count: c.target_count ?? null,
-    my_proof_count: myProofCountMap.get(c.id) ?? 0,
-    my_streak: myStreak(c.id),   // 홈 카드 'N일 연속' 배지
-    reference_count: c.reference_count ?? 0,   // 🚀 0050: 따라하기 참조 횟수
-    my_role: myRoleMap.get(c.id) ?? 'member',   // 🚀 0069
-    // 🚀 0058: 무대 표식 — 홈이 무대(명사·조직)를 개인 하다와 가르는 근거. select('*')로 받아놓고 안 옮겨 홈 분리가 죽어 있었다
-    host_tier: (c.host_tier ?? 'individual') as MyChallengeDetail['host_tier'],
-    host_label: c.host_label ?? null,
-    // 솔로 방은 나 혼자라 '새 대화·새 기록' 개념이 없다 (fetchMyChallenges 와 동일 규칙)
-    has_new_chat: c.kind !== 'solo' && hasNewChatSet.has(c.id),
-    has_new_log: c.kind !== 'solo' && hasNewLogSet.has(c.id),
-    gave_up_at: c.gave_up_at ?? null,
+    my_proof_count: Number(c.my_proof_count) || 0,
   }));
 }
 
