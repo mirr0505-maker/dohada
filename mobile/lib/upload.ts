@@ -78,17 +78,26 @@ export async function uploadProofImage(localUri: string, ext = 'jpg'): Promise<s
   const normalizedUri = await normalizeImage(localUri);
 
   try {
-    // 1) Edge Function 으로부터 presigned URL 받기
+    // 1) 로컬 파일을 blob 으로 — 크기를 먼저 알아야 서버가 상한 검사·크기 서명을 한다 (0103)
+    const fileBlob = await uriToBlob(normalizedUri);
+
+    // 2) Edge Function 으로부터 presigned URL 받기
     const presigned = await withUploadRetry(async () => {
       const { data, error } = await supabase.functions.invoke<PresignRes>('r2-presign', {
-        body: { contentType: `image/${ext === 'jpg' ? 'jpeg' : ext}`, ext },
+        body: { contentType: `image/${ext === 'jpg' ? 'jpeg' : ext}`, ext, size: fileBlob.size },
       });
-      if (error || !data) throw error ?? new Error('presign failed');
+      if (error) {
+        // 서버가 '응답한' 거절은 재시도해도 같으니 안내 문구로 바로 돌린다
+        const status = (error as any)?.context?.status;
+        if (status === 429) throw new Error('너무 빠르게 올리고 있어요. 잠시 후 다시 시도해주세요.');
+        if (status === 413) throw new Error('사진이 너무 커요. 15MB 이하 사진으로 올려주세요.');
+        throw error;
+      }
+      if (!data) throw new Error('presign failed');
       return data;
     });
 
-    // 2) 로컬 파일을 blob 으로 읽어 PUT
-    const fileBlob = await uriToBlob(normalizedUri);
+    // 3) PUT — 서명에 크기가 묶여 있으니 같은 blob 을 그대로 보낸다
     return await withUploadRetry(async () => {
       const putRes = await fetch(presigned.uploadUrl, {
         method: 'PUT',

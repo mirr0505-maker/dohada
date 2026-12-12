@@ -15,6 +15,8 @@
 // @ts-nocheck — Deno globals
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { fetchClaudeWithRetry } from '../_shared/moderation/claudeRetry.ts';
+import { consumeRateLimit, RATE_LIMITED_MESSAGE } from '../_shared/rateLimit.ts';
 
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 
@@ -23,6 +25,10 @@ const MODEL = 'claude-haiku-4-5';
 // 검수 입력 상한 — 앱 입력(제목 40자·안내문 1000자)보다 넉넉하게
 const MAX_TITLE_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 2000;
+
+// 🚀 0103: 사용자별 속도 제한 (하다 만들기 검수)
+const RATE_PER_MINUTE = 10;
+const RATE_PER_DAY = 50;
 
 const SYSTEM_PROMPT = `당신은 한국어 챌린지 SNS "Do : 하다" 의 콘텐츠 검수자입니다.
 
@@ -84,9 +90,15 @@ Deno.serve(async (req) => {
     ? `제목: ${title}\n설명: ${description}`
     : `제목: ${title}`;
 
-  // Claude API 호출
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  // 🚀 0103: 사용자별 속도 제한 — 하다 만들기 검수 반복 호출 비용을 묶는다
+  if (!(await consumeRateLimit(user.id, 'moderate-challenge', RATE_PER_MINUTE, RATE_PER_DAY))) {
+    return json({ verdict: 'block', reason: RATE_LIMITED_MESSAGE, category: 'rate_limited' });
+  }
+
+  // Claude API 호출 — 시간 제한 10초 + 일시 오류(429·5xx·시간 초과) 1회 재시도
+  const call = await fetchClaudeWithRetry((signal) => fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
+    signal,
     headers: {
       'x-api-key': ANTHROPIC_API_KEY,
       'anthropic-version': '2023-06-01',
@@ -98,12 +110,11 @@ Deno.serve(async (req) => {
       system: SYSTEM_PROMPT,
       messages: [{ role: 'user', content: userMessage }],
     }),
-  });
+  }));
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    console.error('[moderate-challenge] Claude API error', res.status, errText);
-    // 검수 자체가 실패하면 안전 측 block. 사용자가 다시 시도 가능.
+  if (!call.ok) {
+    console.error('[moderate-challenge] Claude API error', JSON.stringify(call.failure), 'attempts', call.attempts);
+    // 재시도해도 실패하면 안전 측 block (fail-closed). 사용자가 다시 시도 가능.
     return json({
       verdict: 'block',
       reason: '검수 시스템 일시 오류. 잠시 후 다시 시도해주세요.',
@@ -111,7 +122,7 @@ Deno.serve(async (req) => {
     }, 200);
   }
 
-  const data = await res.json();
+  const data = await call.res.json();
   const text: string = data?.content?.[0]?.text ?? '';
 
   // Claude 가 JSON 외 텍스트를 섞을 가능성 — 첫 { ~ 마지막 } 만 추출
