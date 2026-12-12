@@ -5,12 +5,12 @@ import { View, Text, FlatList, StyleSheet, Image, Pressable } from 'react-native
 import { User, Heart, Globe, Handshake, Calendar, Lock, Users, BarChart3, Check, Flame, Landmark, HeartHandshake, type LucideIcon } from 'lucide-react-native';
 import { colors, fontFamily, fontSize, fontWeight, radius, shadow } from '@/lib/tokens';
 import { computeStreak, goalStatus, memberPassedDays, isRecruiting, recruitCloseAtMs } from '@/lib/stats';
-import type { MemberPause } from '@/lib/stats';   // 🚀 0078: 잠시 멈춤 구간 (멤버별)
+import type { MemberPause, ProofLike } from '@/lib/stats';   // 🚀 0078: 잠시 멈춤 구간 (멤버별) · 0098: 판정용 인증 모양
 import { RosterSection } from './RosterSection';   // 🚀 §10.4: 주최자 성공·완주 명단
 import { displayTitle, formatWon } from '@/lib/format';
 import { HostBadge } from '@/components/HostBadge';
 import { HostMark, HostAvatarRing } from '@/components/HostMark';
-import type { DbChallenge, MemberWithToday, ProofWithRelations } from '@/lib/types';
+import type { DbChallenge, MemberWithToday } from '@/lib/types';
 
 // 🚀 방 타입 배지 — 둘러보기 KIND_BADGE 와 동일한 아이콘 언어 (User/Heart/Globe/Handshake)
 const KIND_INFO: Record<string, { Icon: LucideIcon; label: string }> = {
@@ -33,7 +33,7 @@ function KindBadge({ kind }: { kind: string }) {
 type Props = {
   challenge: DbChallenge;
   members: MemberWithToday[];
-  proofs: ProofWithRelations[];
+  proofs: ProofLike[];   // 🚀 0098: 판정용 전체 목록(피드 페이지 아님) — 멤버별 연속·진행 계산
   myUserId: string | undefined;
   pauses?: MemberPause[];    // 🚀 0078: 이 방의 멈춤 구간 전체 — 멤버별 분모에서 멈춘 만큼 빼준다 (없으면 종전 동작)
   completerCount?: number;   // 🚀 0075: 이 하다의 완주자 수 (완주 매칭 기부 약정이 있을 때만 표시) — db.ts 가 계산

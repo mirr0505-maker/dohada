@@ -1,7 +1,7 @@
 // 🚀 챌린지 통계 — 진행률 / Streak / 완주·성공 판정
 // ⚠️ 완주(끝까지 감, didFinishThrough)와 성공(임계 달성, isSuccess)은 **다른 축**이다 (0078).
 // 날짜 판정은 모두 사용자의 기준 시간대(users.timezone, 0077) — 기본 KST, 해외 거주자는 현지 자정 기준.
-import type { DbChallenge, ProofWithRelations, ChallengeFrequency } from './types';
+import type { DbChallenge, ChallengeFrequency } from './types';
 import { getTodayRange, toLocalDateStr } from './timezone';
 import { streakTier } from './tokens';
 
@@ -24,7 +24,11 @@ export function streakMilestone(streakCount?: number | null): { day: number; lab
 // 인증을 "어느 날" 했는지 — 서버가 저장한 local_date(0077)를 우선한다.
 //   local_date = 작성자 기준 시간대의 날짜라, 동료가 해외에 있어도 그 사람의 하루로 묶인다.
 //   없으면(구 쿼리 경로) 내 기준 시간대로 환산한다.
-function proofDateStr(p: { local_date?: string; created_at: string }): string {
+// 🚀 0098: 판정 함수가 인증에서 읽는 것은 작성자·날짜뿐 — 방 화면의 인증 객체(ProofWithRelations)와
+//   서버 재료를 펼친 판정용 목록(proofFacts.JudgeProof) 둘 다 받도록 최소 모양으로 둔다.
+export type ProofLike = { user_id: string; local_date?: string | null; created_at: string };
+
+function proofDateStr(p: ProofLike): string {
   return p.local_date ?? toLocalDateStr(p.created_at);
 }
 
@@ -165,7 +169,7 @@ export function computeProgress(challenge: DbChallenge): {
 // Streak: 오늘부터 거꾸로 연속으로 인증한 날 수.
 //   - proofs 는 createdAt desc 정렬이라고 가정
 //   - 오늘 인증 X 면 어제까지 연속 (자정 직후 끊김 방지)
-export function computeStreak(myProofs: ProofWithRelations[]): number {
+export function computeStreak(myProofs: ProofLike[]): number {
   if (myProofs.length === 0) return 0;
 
   // 인증한 날짜 (YYYY-MM-DD, KST) set
@@ -202,7 +206,7 @@ export function memberTargetProofCount(
 
 // 인증한 고유 날짜 수 (기준 시간대) — 완주율 표시 등 (UTC slice 묶음 오류 방지)
 //   excludeDates 를 주면 그 날짜(= 멈춤 인정일)의 인증은 분자에서 제외한다 — 분모에서 뺀 날은 분자에서도 뺀다.
-export function uniqueProofDays(proofs: ProofWithRelations[], excludeDates?: Set<string>): number {
+export function uniqueProofDays(proofs: ProofLike[], excludeDates?: Set<string>): number {
   const days = new Set(proofs.map(proofDateStr));
   if (excludeDates) for (const d of excludeDates) days.delete(d);
   return days.size;
@@ -236,7 +240,7 @@ export function memberPassedDays(
 //   ⚠️ count 유형에는 멈춤 제외를 적용하지 않는다 — 분모가 날짜가 아니라 개수라 뺄 대상이 없다.
 export function goalStatus(
   challenge: DbChallenge,
-  myProofs: ProofWithRelations[],
+  myProofs: ProofLike[],
   joinedAt?: string | null,
   pauses: ChallengePause[] = [],
 ): { current: number; target: number; isSuccess: boolean } {
@@ -263,7 +267,7 @@ export function goalStatus(
 //   joinedAt 을 주면 cadence 늦합류자는 합류일 기준 비례 목표로, pauses 를 주면 멈춤일을 빼고 판정.
 export function isSuccess(
   challenge: DbChallenge,
-  myProofs: ProofWithRelations[],
+  myProofs: ProofLike[],
   joinedAt?: string | null,
   pauses: ChallengePause[] = [],
 ): boolean {
@@ -277,7 +281,7 @@ export function isSuccess(
 //   count 유형은 종료 전이라도 목표를 채웠으면 완주로 본다 (조기 완주 인정 — 기존 동작 승계).
 export function didFinishThrough(
   challenge: DbChallenge,
-  myProofs: ProofWithRelations[],
+  myProofs: ProofLike[],
   joinedAt?: string | null,
   gaveUpAt?: string | null,
 ): boolean {
@@ -296,7 +300,7 @@ export function didFinishThrough(
 export function countSuccessfulMembers(
   challenge: DbChallenge,
   members: { user_id: string; joined_at: string; gave_up_at: string | null; role?: string | null }[],
-  proofs: ProofWithRelations[],
+  proofs: ProofLike[],
   pauses: MemberPause[] = [],
 ): number {
   let successful = 0;
@@ -320,7 +324,7 @@ export type RosterGroupKey = 'success' | 'finished' | 'inProgress' | 'notFinishe
 export function rosterGroups<M extends { id: string; joined_at: string; gave_up_at: string | null; role?: string | null }>(
   challenge: DbChallenge,
   members: M[],
-  proofs: ProofWithRelations[],
+  proofs: ProofLike[],
   pauses: MemberPause[] = [],
 ): Record<RosterGroupKey, { member: M; proofCount: number }[]> {
   const groups: Record<RosterGroupKey, { member: M; proofCount: number }[]> = {
@@ -345,7 +349,7 @@ export function rosterGroups<M extends { id: string; joined_at: string; gave_up_
 //   UI 문구로 '실패'를 쓰지 않는다. '실패'는 내기 정산 맥락에서만 허용.
 export function isShortOfGoal(
   challenge: DbChallenge,
-  myProofs: ProofWithRelations[],
+  myProofs: ProofLike[],
   joinedAt?: string | null,
   pauses: ChallengePause[] = [],
 ): boolean {

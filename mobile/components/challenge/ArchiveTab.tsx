@@ -2,16 +2,18 @@
 // 진행 중: 안내 카드 + 박제 자산화 4단계 잠금 노출 (가격 "추후 결정")
 // 완주 후: 박제 카드 + "완주 이야기 공유" 버튼 → /done/new (해냈어요 작성)
 //   결제 흐름 (종이/포토북/굿즈) 은 Phase 2.
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, Image, Pressable } from 'react-native';
 import { router } from 'expo-router';
 import { Trophy, Flag, Camera, MessageCircle, Film, FileText, Mail, BookOpen, Shirt, PenLine, type LucideIcon } from 'lucide-react-native';
 import { colors, fontFamily, fontSize, fontWeight, radius, shadow } from '@/lib/tokens';
 import { computeProgress, didFinishThrough, isSuccess, isFinished } from '@/lib/stats';
-import type { ChallengePause } from '@/lib/stats';   // 🚀 0078: 잠시 멈춤 구간
+import type { ChallengePause, ProofLike } from '@/lib/stats';   // 🚀 0078: 잠시 멈춤 구간 · 0098: 판정용 인증 모양
+import { fetchRoomPhotosPage, type RoomPhoto } from '@/lib/db';   // 🚀 0098: 박제 사진 격자 페이지
 import { displayTitle } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
-import type { DbChallenge, ProofWithRelations } from '@/lib/types';
+import { reportError } from '@/lib/sentry';
+import type { DbChallenge } from '@/lib/types';
 
 // 박제 자산화 4단계 — 베타 노출용. 가격은 "추후 결정" (책 단계는 베타 보류).
 const ARCHIVE_TIERS: { Icon: LucideIcon; label: string; price: string; note: string }[] = [
@@ -23,7 +25,8 @@ const ARCHIVE_TIERS: { Icon: LucideIcon; label: string; price: string; note: str
 
 type Props = {
   challenge: DbChallenge;
-  proofs: ProofWithRelations[];
+  proofs: ProofLike[];   // 🚀 0098: 판정용 전체 목록 (피드 페이지 아님) — 완주·성공 판정과 인증샷 수
+  totalProofs: number;   // 🚀 0098: 이 방 인증 총수 ("모든 인증 사진 N장")
   totalCheers: number;
   totalLogs: number;
   myUserId: string | undefined;
@@ -33,7 +36,7 @@ type Props = {
   isHost?: boolean;   // 🚀 0069: 조직 하다 주최자 — 도전자가 아니라 완주/성공 판정 대상이 아님
 };
 
-export function ArchiveTab({ challenge, proofs, totalCheers, totalLogs, myUserId, subjectJoinedAt = null, subjectPauses = [], subjectGaveUpAt = null, isHost = false }: Props) {
+export function ArchiveTab({ challenge, proofs, totalProofs, totalCheers, totalLogs, myUserId, subjectJoinedAt = null, subjectPauses = [], subjectGaveUpAt = null, isHost = false }: Props) {
   // 🚀 0078: 박제·"완주 이야기 공유" 자격은 **완주(끝까지 감, didFinishThrough)** 로 가른다.
   //   100일 중 92일을 걸은 사람도 박제하고 이야기를 남길 수 있어야 한다 — 이번 변경의 핵심.
   //   목표 임계 달성(성공, isSuccess)은 별도로 **표시만** 한다 (트로피/깃발·축하 문구).
@@ -53,8 +56,35 @@ export function ArchiveTab({ challenge, proofs, totalCheers, totalLogs, myUserId
   // 성공 = 개설 시 정한 임계 달성 — 축하 톤·트로피 표시용 (박제 자격과 무관)
   const succeeded = isSuccess(challenge, subjectProofs, subjectJoinedAt, subjectPauses);
   const progress  = useMemo(() => computeProgress(challenge), [challenge]);
+  const showArchive = finished || finishedThrough;
 
-  if (!finished && !finishedThrough) {   // 🚀 0041: count 유형은 조기 달성 시에도 박제 노출 (종료 안 기다림)
+  // 🚀 0098: 사진 격자는 판정 목록이 아니라 자체 페이지로 — 오래된 순, 스크롤 끝에서 이어 받기.
+  //   (판정 목록엔 사진이 없고, 큰 방의 사진 전체를 한 번에 받지 않기 위해)
+  const [photos, setPhotos] = useState<RoomPhoto[]>([]);
+  const [photosNextAfter, setPhotosNextAfter] = useState<string | null>(null);
+  const loadingPhotosRef = useRef(false);
+  const loadPhotos = useCallback(async (after?: string) => {
+    if (loadingPhotosRef.current) return;
+    loadingPhotosRef.current = true;
+    try {
+      const page = await fetchRoomPhotosPage(challenge.id, { after });
+      setPhotos(prev => {
+        const base = after ? prev : [];   // 첫 페이지면 새로 시작
+        const seen = new Set(base.map(p => p.id));
+        return [...base, ...page.photos.filter(p => !seen.has(p.id))];
+      });
+      setPhotosNextAfter(page.nextAfter);
+    } catch (e: any) {
+      reportError(e, { where: 'ArchiveTab/fetchRoomPhotosPage', challengeId: challenge.id });
+    } finally {
+      loadingPhotosRef.current = false;
+    }
+  }, [challenge.id]);
+  useEffect(() => {
+    if (showArchive) loadPhotos();
+  }, [showArchive, loadPhotos]);
+
+  if (!showArchive) {   // 🚀 0041: count 유형은 조기 달성 시에도 박제 노출 (종료 안 기다림)
     return (
       <FlatList
         data={[]}
@@ -74,7 +104,7 @@ export function ArchiveTab({ challenge, proofs, totalCheers, totalLogs, myUserId
               <View style={{ gap: 8 }}>
                 <View style={styles.previewRow}>
                   <Camera size={15} color={colors.sub} strokeWidth={1.8} />
-                  <Text style={styles.previewItem}>모든 인증 사진 ({proofs.length}장)</Text>
+                  <Text style={styles.previewItem}>모든 인증 사진 ({totalProofs}장)</Text>
                 </View>
                 <View style={styles.previewRow}>
                   <MessageCircle size={15} color={colors.sub} strokeWidth={1.8} />
@@ -98,16 +128,14 @@ export function ArchiveTab({ challenge, proofs, totalCheers, totalLogs, myUserId
   }
 
   // ─── 완주 후 박제 화면 ───
-  const photos = proofs
-    .slice()
-    .sort((a, b) => a.created_at.localeCompare(b.created_at));
-
   return (
     <FlatList
       data={photos}
       keyExtractor={p => p.id}
       numColumns={3}
       contentContainerStyle={styles.archiveBody}
+      onEndReached={() => { if (photosNextAfter) loadPhotos(photosNextAfter); }}
+      onEndReachedThreshold={0.5}
       ListHeaderComponent={
         <View style={styles.hero}>
           {/* 트로피는 완주(끝까지 감) 기준 — 목표에 조금 못 닿아도 끝까지 간 여정은 트로피다 */}
