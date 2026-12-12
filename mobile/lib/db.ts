@@ -532,56 +532,27 @@ export async function removeInterest(interestId: string): Promise<void> {
 }
 
 // ─── 둘러보기 — 공개(open) 챌린지 카드 ──────────────────
-// v2 풀: creator/category/subcategory + 4가지 평가 카운트 + 본인 vote.
+// 🚀 0101: open_challenge_cards RPC — 방마다 멤버·평가 전원을 내려받던 임베드 대신 서버에서 센 숫자만.
+//   대상(open·종료 아님·내가 연 방 제외·최신순 50개)과 개설자 닉네임 노출 범위는 기존 조회와 같다.
 export async function fetchOpenChallenges(myUserId: string | undefined): Promise<OpenChallengeCard[]> {
-  let query = supabase
-    .from('challenges')
-    .select(`
-      *,
-      challenge_members(user_id, gave_up_at, role),
-      creator:creator_id(nickname),
-      category:category_id(emoji, name, is_impact),
-      subcategory:subcategory_id(name),
-      challenge_votes(user_id, vote_type)
-    `)
-    .eq('kind', 'open')
-    .is('gave_up_at', null)
-    .order('created_at', { ascending: false })
-    .limit(50);
-
-  if (myUserId) {
-    query = query.neq('creator_id', myUserId);
-  }
-
-  const { data, error } = await query;
-
+  const { data, error } = await supabase.rpc('open_challenge_cards', { p_limit: 50 });
   if (error) throw error;
 
-  // 🚀 0043: 모집 마감(개설자 수동 잠금 / 기간 50% 경과)된 방은 둘러보기에서 제외 (로그인 무관)
-  const rawList = (data ?? []).filter((c: any) => isRecruiting(c));
-  // 2. 이미 참여 중인 방은 필터링하여 제외 (대소문자/타입 싱크 등 완벽 보장)
-  const filteredList = myUserId
-    ? rawList.filter((c: any) => {
-        const members = c.challenge_members ?? [];
-        const isJoined = members.some((m: any) => m.user_id === myUserId && m.gave_up_at === null);
-        return !isJoined;
-      })
-    : rawList;
-
-  return filteredList.map((c: any) => mapOpenChallengeCard(c, myUserId));
+  return ((data ?? []) as any[])
+    // 🚀 0043: 모집 마감(개설자 수동 잠금 / 기간 50% 경과)된 방은 둘러보기에서 제외 — 판정은 stats.ts 단일 소스
+    .filter(c => isRecruiting(c))
+    // 이미 참여 중인 방은 제외 (무대와 달리 '아직 만나지 못한 하다' 목록)
+    .filter(c => !(myUserId && c.is_joined))
+    .map(c => mapOpenChallengeCard(c, myUserId));
 }
 
-// open 챌린지 행 → 카드 매퍼 (둘러보기·무대 공용)
+// open_challenge_cards RPC 행 → 카드 매퍼
 function mapOpenChallengeCard(c: any, myUserId: string | undefined): OpenChallengeCard {
-  const votes: { user_id: string; vote_type: ChallengeVoteType }[] = c.challenge_votes ?? [];
+  const raw = (c.votes ?? {}) as Record<string, number>;
   const votesByType: ChallengeVoteCounts = { creative: 0, hard: 0, touching: 0, fresh: 0 };
-  const myVotes: ChallengeVoteType[] = [];
-  for (const v of votes) {
-    const t = v.vote_type as ChallengeVoteType;
-    votesByType[t] = (votesByType[t] ?? 0) + 1;
-    if (v.user_id === myUserId) myVotes.push(t);
+  for (const k of Object.keys(raw)) {
+    if (k in votesByType) votesByType[k as ChallengeVoteType] = Number(raw[k]) || 0;
   }
-  const activeMembers = (c.challenge_members ?? []).filter((m: any) => m.gave_up_at === null);
   return {
     id: c.id,
     creator_id: c.creator_id,
@@ -592,16 +563,17 @@ function mapOpenChallengeCard(c: any, myUserId: string | undefined): OpenChallen
     start_date: c.start_date,
     end_date: c.end_date,
     created_at: c.created_at,
-    // 조직 주최자(role='host', 0069)는 도전자가 아니라 인원에서 뺀다 — 방 화면 memberCount 와 같은 기준
-    member_count: activeMembers.filter((m: any) => m.role !== 'host').length,
-    creator: { nickname: c.creator?.nickname ?? '도전자' },
+    // 조직 주최자(role='host', 0069)는 도전자가 아니라 인원에서 뺀다 — 방 화면 memberCount 와 같은 기준 (RPC 가 셈)
+    member_count: Number(c.member_count) || 0,
+    // 닉네임은 같은 하다 동료일 때만 RPC 가 채운다(users RLS 와 같은 범위) — 그 외 '도전자'
+    creator: { nickname: c.creator_nickname ?? '도전자' },
     category: c.category
       ? { emoji: c.category.emoji, name: c.category.name, is_impact: !!c.category.is_impact }
       : null,
     subcategory: c.subcategory ? { name: c.subcategory.name } : null,
     votes_by_type: votesByType,
-    my_votes: myVotes,
-    is_joined: !!myUserId && activeMembers.some((m: any) => m.user_id === myUserId),
+    my_votes: (c.my_votes ?? []) as ChallengeVoteType[],
+    is_joined: !!myUserId && !!c.is_joined,
     host_tier: c.host_tier ?? 'individual',  // 🚀 0058: 주최 계층 (값 없으면 individual 폴백)
     host_label: c.host_label ?? null,         // 🚀 0058: 주최자명 (figure/org 만 채워짐)
     gave_up_at: c.gave_up_at ?? null,
