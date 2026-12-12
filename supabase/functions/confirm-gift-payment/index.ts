@@ -112,7 +112,7 @@ Deno.serve(async (req) => {
     // PG 응답을 못 받음 — 상태는 created 그대로, 처리권만 반납 → 같은 결제키로 다시 시도하면 이어서 마무리
     await releaseGiftOrderLease(service, orderId, leaseToken);
     console.error('[confirm-gift-payment] pg.confirm failed', orderId, String(e));
-    return json(502, { error: 'pg_unavailable' });
+    return json(502, { error: 'pg_unreachable' });
   }
   const verdict = paymentMatchesOrder(order, pgResult);
   if (!verdict.ok) {
