@@ -18,6 +18,7 @@ import { canTransition } from '../_shared/payments/giftStateMachine.ts';
 import { planAdminRefund, normalizeRefundReason } from '../_shared/payments/refundPolicy.ts';
 import { recordGiftEvent } from '../_shared/payments/audit.ts';
 import { createMockPgClient } from '../_shared/payments/providers.ts';
+import { GIFT_LEASE_SECONDS } from '../_shared/payments/lease.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -73,19 +74,33 @@ Deno.serve(async (req) => {
   if (!canTransition(order.status, plan.to)) return json(409, { error: 'illegal_transition' });   // 이중 방어
   if (!order.pg_payment_key) return json(409, { error: 'missing_pg_payment_key' });
 
+  // 0. 🚀 0105 처리권 — 받는 사람의 받기·기부와 동시에 환불되는 이중 결과 방지. 못 잡으면 처리 중
+  const leaseToken = crypto.randomUUID();
+  const { data: leased, error: leaseErr } = await service.rpc('acquire_gift_order_lease', {
+    p_order_id: orderId, p_statuses: [order.status], p_token: leaseToken,
+    p_lease_seconds: GIFT_LEASE_SECONDS, p_payment_key: null,
+  });
+  if (leaseErr) return json(500, { error: 'lease_failed' });
+  if (!leased) return json(409, { error: 'in_progress' });
+
   // 1. PG 취소 — 실패하면 상태를 건드리지 않는다 (돈이 안 돌아갔는데 '환불됨'이 되면 안 됨)
   try {
     await pg.cancel(order.pg_payment_key, `admin_refund:${reason}`);
   } catch (e) {
+    await service.rpc('release_gift_order_lease', { p_order_id: orderId, p_token: leaseToken });
     return json(502, { error: 'pg_cancel_failed', detail: String(e) });
   }
 
-  // 2. 상태 전이 — 현재 상태 조건부 (그 사이 다른 전이가 있었으면 0 rows)
+  // 2. 상태 전이 — 현재 상태 + 내 처리권 조건부, 처리권 반납
   const { data: moved, error: updErr } = await service
     .from('gift_orders')
-    .update({ status: plan.to, updated_at: new Date().toISOString(), fail_reason: `admin_refund:${reason}` })
+    .update({
+      status: plan.to, updated_at: new Date().toISOString(), fail_reason: `admin_refund:${reason}`,
+      processing_token: null, processing_at: null,
+    })
     .eq('id', orderId)
     .eq('status', order.status)
+    .eq('processing_token', leaseToken)
     .select('id')
     .maybeSingle();
 

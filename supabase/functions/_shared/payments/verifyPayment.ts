@@ -36,16 +36,22 @@ export function paymentMatchesOrder(order: OrderForPayment, pg: PgConfirmResult)
 //     (PG 재호출 → 대조 실패 → 취소 경로를 타면 주문은 paid 인데 결제는 취소된 상태가 될 수 있다)
 //   - paid + 같은 결제키 = 재요청(네트워크 재시도 등) → 그대로 성공 응답 (멱등)
 //   - created 외 나머지 = 승인 대상 아님 → PG 호출 없이 거부
+//   - created 인데 다른 결제키가 이미 기록됨(0105 — 처리권을 잡을 때 결제키를 먼저 적는다) = 바꿔치기 → 거부
 export type ConfirmPrecheck =
   | { action: 'proceed' }               // created — PG 승인 진행
   | { action: 'already_paid' }          // 재요청 — PG 호출 없이 200
-  | { action: 'reject'; reason: 'not_confirmable' };
+  | { action: 'reject'; reason: 'not_confirmable' | 'payment_key_mismatch' };
 
 export function precheckConfirm(
   order: { status: string; pg_payment_key: string | null },
   paymentKey: string,
 ): ConfirmPrecheck {
-  if (order.status === 'created') return { action: 'proceed' };
+  if (order.status === 'created') {
+    if (order.pg_payment_key && order.pg_payment_key !== paymentKey) {
+      return { action: 'reject', reason: 'payment_key_mismatch' };
+    }
+    return { action: 'proceed' };
+  }
   if (order.status === 'paid' && order.pg_payment_key === paymentKey) return { action: 'already_paid' };
   return { action: 'reject', reason: 'not_confirmable' };
 }

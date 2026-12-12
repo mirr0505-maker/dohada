@@ -501,6 +501,18 @@ proposed → funded(전원 선주문 결제 완료) → active → settled(완�
 - 미수령 30일 자동 기부(D12): SQL 함수 `donate_stale_cheer_gifts()` 를 `flush-notifications` 가 하루 1회 호출(0043 autoclose 패턴) + 알림 kind 1종(⚠️ kind 제약은 0033 전체 목록 — 누락 시 23514) + 약관 10-1 한 줄
 - 정산 대사 1주(Stage 4) + 웹훅
 - production OTA — 이때 처음으로 실결제 코드가 production 에 간다
+- **멈춘 주문 점검 (0105, 2026-12-12)** — 운영자 콘솔 화면은 이때 만든다. 그 전까지는 SQL 로:
+  ```sql
+  -- 결제키는 기록됐는데 created 로 10분+ (PG 승인 여부 확인 필요 — 같은 결제키로 confirm 재요청하면 멱등으로 마무리)
+  select id, sender_id, amount, pg_payment_key, processing_at from gift_orders
+   where status = 'created' and pg_payment_key is not null and updated_at < now() - interval '10 minutes';
+  -- 발급 중(issued)에 10분+ 멈춤 (받는 사람이 다시 '받기' 누르면 이어서 발급 — 발급사 멱등 계약 필수)
+  select id, recipient_id, product_tier, processing_at from gift_orders
+   where status = 'issued' and updated_at < now() - interval '10 minutes';
+  -- 돈은 받았는데 상품도 환불도 아닌 issue_failed (운영자 환불 refund-gift-order 로 처리)
+  select id, sender_id, amount, fail_reason from gift_orders where status = 'issue_failed';
+  ```
+  ⚠️ 실 PG·발급사 구현체는 providers.ts 의 멱등 계약(같은 결제 재승인 = 같은 결과, 같은 주문 ID 발급 = 같은 교환권)을 반드시 지킬 것
 
 ### 9.4 사장님 몫 (제가 못 하는 것)
 
