@@ -364,6 +364,19 @@
 - **교환권 격리 (0092)**: RLS 가 보낸 사람에게도 행 전체를 열어 `voucher_ref`(바코드)를 읽을 수 있던 구멍. [`0092_gift_voucher_isolation.sql`](supabase/migrations/0092_gift_voucher_isolation.sql) — **이 저장소 첫 SELECT 컬럼 화이트리스트**(13컬럼, voucher_ref·pg_payment_key 제외) + `my_gift_voucher()`(받는 사람·발급 후만). ⚠️ **gift_orders 에 컬럼을 추가하면 클라가 읽을 컬럼은 0092 grant 에 직접 넣어야 보인다** · `select('*')` 금지(42501)
 - **WP2 SDK 정정**: 사장님 계정의 진짜 테스트 키는 'API 개별 연동 키'(`test_ck_`) 뿐 → **기존 결제창 SDK(v1)** 로 연동. 시크릿은 Supabase Secrets `TOSS_SECRET_KEY`(사장님 직접 등록, 채팅·코드에 남기지 않음)
 
+### 신규 코드 위치 (v2.43 — 규모 대비 개선: 수천 명 동시 사용 가정, 0097~0105, 2026-12-12)
+**SoT = [`docs/SCALE_PLAN.md`](docs/SCALE_PLAN.md)** (단계별 AS-IS/TO-BE · 측정값 · 보류 착수 조건). 9단계 중 7단계 완료, **4단계·8-a 보류**.
+- **원칙**: PostgREST max rows(1,000)는 넘치면 **조용히 잘린다** → 방 크기만큼 행을 받아 클라에서 세는 조회는 **SECURITY DEFINER 요약 RPC**(RLS 와 같은 게이트 미러 + anon 회수)로. 판정은 여전히 `stats.ts` 단일 소스 — RPC 는 재료만
+- 1 대화 최근 100개(최신순 조회 후 뒤집기) · 2 인덱스 13개(0097)
+- 3 방 화면: 판정을 인증 전체 목록에서 분리 — [`0098`](supabase/migrations/0098_room_proof_facts.sql) `room_proof_facts`(사람별 인증 날짜·수·응원) + [`proofFacts.ts`](mobile/lib/proofFacts.ts) + 피드 30개·박제 사진 60개 페이지 로딩(`fetchRoomProofsPage`·`fetchRoomPhotosPage`). 테스트 `proof-facts`
+- 5 알림: [`0099`](supabase/migrations/0099_notification_scale.sql) 51명+ 방은 인증·기록·대화 알림 생략 · 발송 선점(`for update skip locked`) · 60일 정리 + [`flush-notifications`](supabase/functions/flush-notifications/index.ts) 배치·청크·Expo 응답 확인 (⚠️ `--no-verify-jwt`)
+- 6 홈·광장·울림: [`0100`](supabase/migrations/0100_join_trigger_parang_limits.sql) 합류 트리거 셈 상한·울림 최근 30개 · [`0101`](supabase/migrations/0101_open_challenge_cards.sql) `open_challenge_cards`(광장 합류 목록) · [`0102`](supabase/migrations/0102_my_home_cards.sql) `my_home_cards`(홈·내 하다 — 인원=활성 비주최자, 오늘 인증=사람 수로 정정)
+- 7 검수·업로드: [`claudeRetry.ts`](supabase/functions/_shared/moderation/claudeRetry.ts)(10초 제한 + 일시 오류 1회 재시도, 실패 시 그대로 차단) · [`0103`](supabase/migrations/0103_rate_limits.sql) 사용자별 속도 제한([`rateLimit.ts`](supabase/functions/_shared/rateLimit.ts)) · `r2-presign` 15MB 상한 + content-length 서명. 테스트 `moderation-retry`. **후속: 옛 앱 전원 업데이트 후 '크기 필수' 전환**
+- 8-b 신고 자동 숨김 대상별 advisory lock([`0104`](supabase/migrations/0104_report_autohide_lock.sql))
+- 9 결제: [`0105`](supabase/migrations/0105_gift_order_lease.sql) 주문별 처리권(5분 만료) + [`lease.ts`](supabase/functions/_shared/payments/lease.ts) — 확인·받기·기부·환불·운영자 환불이 PG·발급사 호출 전에 차지, 결제키 선기록, issued 이어하기(발급 멱등 계약). 테스트 `gift-lease`. 점검 SQL = PHASE2 §9 WP3
+- ⚠️ **결제 EF·preview OTA 는 `feat/toss-sandbox`(master 병합 후)에서** — master 에서 내면 토스 샌드박스 연결이 빠진다(12-12 실제 발생·복구)
+- ⏸️ **보류 — 실사용자 급증 시 꺼낼 것**: 4단계(방 응원·댓글 실시간 구독 정리) · 8-a(RLS 헬퍼 행당 ≈25µs — 방 피드 cheers 임베드를 요약 RPC 로). 착수 조건 = 하루 활성 500명+ · 활성 100명+ 방 · Realtime 요금제 50%+ · 방 피드 1초+ 체감 중 하나
+
 ### 분류별 SNS 톤 + 홈 SNS-first (v2.3 + v2.5 정체성)
 4가지 챌린지 종류 (`solo` / `cheered` / `closed` / `open`) = 4가지 다른 SNS 경험. 카피·UI·알림·박제·인연이 분류 키워드 하나로 매핑. 변경 시 4가지 모두 일관성 검토.
 - 인증 완료 Alert / 카톡 초대 / 생성 후 Alert / 챌린지방 헤더 부제 / FAB 라벨 — 모두 분류별 분기 완료
