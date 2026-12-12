@@ -1191,11 +1191,13 @@ export async function fetchChatMessages(challengeId: string, limit = 100): Promi
     .select('id, challenge_id, user_id, content, created_at, is_notice, users:user_id(id, nickname, avatar_url, host_tier, early_tier)')
     .eq('challenge_id', challengeId)
     .eq('hidden', false)   // 🚀 3b
-    .order('created_at', { ascending: true })
+    // 최신 limit 개를 가져온 뒤 화면용으로 시간순으로 뒤집는다.
+    // (오름차순 + limit 은 "가장 오래된 100개" 라, 대화가 100개를 넘으면 최근 메시지가 안 보였다)
+    .order('created_at', { ascending: false })
     .limit(limit);
   if (error) throw error;
   const blocked = await fetchBlockedUserIds();   // 🚀 3b
-  return (data ?? []).filter((m: any) => !blocked.has(m.user_id)).map((m: any) => ({
+  return (data ?? []).reverse().filter((m: any) => !blocked.has(m.user_id)).map((m: any) => ({
     id: m.id,
     challenge_id: m.challenge_id,
     user_id: m.user_id,
