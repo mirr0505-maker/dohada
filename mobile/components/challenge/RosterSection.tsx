@@ -6,8 +6,8 @@ import React, { useMemo, useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { ChevronDown, ChevronUp } from 'lucide-react-native';
 import { rosterGroups } from '@/lib/stats';
-import type { MemberPause, RosterGroupKey } from '@/lib/stats';
-import type { DbChallenge, MemberWithToday, ProofWithRelations } from '@/lib/types';
+import type { MemberPause, RosterGroupKey, ProofLike } from '@/lib/stats';
+import type { DbChallenge, MemberWithToday } from '@/lib/types';
 import { formatCheerCount } from '@/lib/format';
 import { colors, fontFamily, fontSize, fontWeight, radius } from '@/lib/tokens';
 
@@ -18,7 +18,7 @@ const GROUP_META: { key: RosterGroupKey; label: string; desc: string }[] = [
   { key: 'notFinished', label: '🕊️ 끝까지 못 감', desc: '포기했거나 인증이 없어요' },
 ];
 
-type Props = { challenge: DbChallenge; members: MemberWithToday[]; proofs: ProofWithRelations[]; pauses: MemberPause[] };
+type Props = { challenge: DbChallenge; members: MemberWithToday[]; proofs: ProofLike[]; pauses: MemberPause[] };
 
 export function RosterSection({ challenge, members, proofs, pauses }: Props) {
   const [open, setOpen] = useState(false);

@@ -20,6 +20,8 @@ import {
   containsMoneyAmount, parseModerationVerdict, buildSystemPrompt,
   type ModerationMode,
 } from '../_shared/moderation/moderation.ts';
+import { fetchClaudeWithRetry } from '../_shared/moderation/claudeRetry.ts';
+import { consumeRateLimit, RATE_LIMITED_MESSAGE } from '../_shared/rateLimit.ts';
 
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 
@@ -27,6 +29,10 @@ const MODEL = 'claude-haiku-4-5';
 
 // 검수 입력 상한 — 앱의 가장 긴 입력(완주 이야기 여러 칸 합계 ≈6,500자)보다 넉넉하게
 const MAX_CONTENT_LENGTH = { text: 8000, pledge: 500 } as const;
+
+// 🚀 0103: 사용자별 속도 제한 (글·댓글·대화·다짐 검수 합산). 가장 빠른 대화도 분당 10~15개라 정상 사용은 안 닿는다
+const RATE_PER_MINUTE = 30;
+const RATE_PER_DAY = 600;
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') {
@@ -73,9 +79,15 @@ Deno.serve(async (req) => {
     });
   }
 
-  // Claude API 호출
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  // 🚀 0103: 사용자별 속도 제한 — 도배 계정이 글마다 Claude 를 부르는 비용을 묶는다 (금액 빠른 차단 뒤라 그건 무료로 남김)
+  if (!(await consumeRateLimit(user.id, 'moderate-text', RATE_PER_MINUTE, RATE_PER_DAY))) {
+    return json({ verdict: 'block', reason: RATE_LIMITED_MESSAGE, category: 'rate_limited' });
+  }
+
+  // Claude API 호출 — 시간 제한 10초 + 일시 오류(429·5xx·시간 초과) 1회 재시도
+  const call = await fetchClaudeWithRetry((signal) => fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
+    signal,
     headers: {
       'x-api-key': ANTHROPIC_API_KEY,
       'anthropic-version': '2023-06-01',
@@ -87,12 +99,11 @@ Deno.serve(async (req) => {
       system: buildSystemPrompt(mode),
       messages: [{ role: 'user', content }],
     }),
-  });
+  }));
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    console.error('[moderate-text] Claude API error', res.status, errText);
-    // 검수 자체가 실패하면 안전 측 block. 사용자가 다시 시도 가능.
+  if (!call.ok) {
+    console.error('[moderate-text] Claude API error', JSON.stringify(call.failure), 'attempts', call.attempts);
+    // 재시도해도 실패하면 안전 측 block (fail-closed). 사용자가 다시 시도 가능.
     return json({
       verdict: 'block',
       reason: '검수 시스템 일시 오류. 잠시 후 다시 시도해주세요.',
@@ -100,7 +111,7 @@ Deno.serve(async (req) => {
     }, 200);
   }
 
-  const data = await res.json();
+  const data = await call.res.json();
   const text: string = data?.content?.[0]?.text ?? '';
   return json(parseModerationVerdict(text));
 });

@@ -221,9 +221,9 @@ test('수령 정책 — 정의되지 않은 action 거부', () => {
 
 test('mock 기프티콘 — 발급 성공/실패 경로 (실패 → 자동 환불 시나리오의 재료)', async () => {
   const okClient = createMockGifticonClient();
-  const { voucherRef } = await okClient.issue('one_cup', 'user-b-uuid');
+  const { voucherRef } = await okClient.issue('one_cup', 'user-b-uuid', 'order-1');
   assert.match(voucherRef, /^MOCK-VOUCHER-one_cup-/);
 
   const failClient = createMockGifticonClient(['one_cup']);
-  await assert.rejects(() => failClient.issue('one_cup', 'user-b-uuid'), /mock_issue_failed/);
+  await assert.rejects(() => failClient.issue('one_cup', 'user-b-uuid', 'order-2'), /mock_issue_failed/);
 });

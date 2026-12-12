@@ -8,6 +8,9 @@ import type { ProductTier } from './catalog.ts';
 export type PgClient = {
   // 결제 승인 — paymentKey 로 PG 에 실제 승인 요청, 승인된 금액·주문번호를 돌려받는다.
   //   amount = **우리 DB 주문 금액** (클라·결제 페이지 값 불신). 토스는 이 값과 결제 요청 금액이 다르면 승인을 거부한다 = 이중 방어
+  //   ⚠️ 구현 계약(0105): 같은 결제를 두 번 승인 요청해도 같은 결과를 돌려줘야 한다(멱등).
+  //   승인 직후 서버가 죽으면 같은 결제키로 다시 불러 마무리하기 때문. 토스는 2번째 승인에
+  //   ALREADY_PROCESSED_PAYMENT 를 주므로, 그때는 결제 조회(GET /v1/payments/{paymentKey})로 DONE·금액을 돌려줄 것.
   confirm(paymentKey: string, orderId: string, amount: number): Promise<PgConfirmResult>;
   // 결제 취소 (전액) — 발급 실패 자동 환불 등. 이미 취소된 결제면 성공으로 본다(재시도 안전)
   cancel(paymentKey: string, reason: string): Promise<void>;
@@ -115,19 +118,28 @@ export function createStage2PgClient(toss: PgClient, mock: PgClient): PgClient {
 
 // ─── 기프티콘 B2B 발급 (기프티쇼 비즈 등 자리) ────────────
 export type GifticonClient = {
-  issue(tier: ProductTier, recipientUserId: string): Promise<{ voucherRef: string }>;
+  // ⚠️ 구현 계약(0105): idempotencyKey(=주문 ID)가 같으면 새로 발급하지 않고 같은 교환권을 돌려줘야 한다.
+  //   발급 직후 서버가 죽어 issued 에 멈춘 주문을 다시 불러 마무리하기 때문 — 안 지키면 이중 발급.
+  issue(tier: ProductTier, recipientUserId: string, idempotencyKey: string): Promise<{ voucherRef: string }>;
 };
 
-// Mock 발급기: failTiers 에 포함된 티어는 발급 실패 — 자동 환불 경로 테스트용
+// Mock 발급기: failTiers 에 포함된 티어는 발급 실패 — 자동 환불 경로 테스트용.
+//   같은 idempotencyKey 는 같은 교환권 (실 발급사 계약과 동일하게 흉내).
+//   ※ 서버 함수 인스턴스 안에서만 기억한다 — 실 발급사는 자기 쪽에 저장하므로 인스턴스와 무관.
 export function createMockGifticonClient(failTiers: ProductTier[] = []): GifticonClient {
   let seq = 0;
+  const issuedByKey = new Map<string, string>();
   return {
-    async issue(tier, recipientUserId) {
+    async issue(tier, recipientUserId, idempotencyKey) {
       if (failTiers.includes(tier)) {
         throw new Error(`mock_issue_failed:${tier}`);
       }
+      const existing = issuedByKey.get(idempotencyKey);
+      if (existing) return { voucherRef: existing };
       seq += 1;
-      return { voucherRef: `MOCK-VOUCHER-${tier}-${recipientUserId.slice(0, 8)}-${seq}` };
+      const voucherRef = `MOCK-VOUCHER-${tier}-${recipientUserId.slice(0, 8)}-${seq}`;
+      issuedByKey.set(idempotencyKey, voucherRef);
+      return { voucherRef };
     },
   };
 }

@@ -9,6 +9,7 @@
 //     (기프티콘 유효기간 + 기부 선택분 발급 낭비 방지)
 //   - 대조 실패: PG 취소 + pay_failed (돈을 받지 않은 상태 보장)
 //   - 모든 전이는 giftStateMachine 검증 통과 필수.
+//   - 🚀 0105: PG 를 부르기 전에 주문별 처리권을 차지한 요청 하나만 진행 (동시 확인 → 돈은 빠졌는데 실패 방지)
 
 // @ts-nocheck — Deno 글로벌
 
@@ -17,6 +18,7 @@ import { paymentMatchesOrder, precheckConfirm } from '../_shared/payments/verify
 import { canTransition } from '../_shared/payments/giftStateMachine.ts';
 import { createMockPgClient, createTossPgClient, createStage2PgClient } from '../_shared/payments/providers.ts';
 import { recordGiftEvent } from '../_shared/payments/audit.ts';
+import { acquireGiftOrderLease, releaseGiftOrderLease } from '../_shared/payments/lease.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -53,16 +55,24 @@ Deno.serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   );
 
-  // 상태 전이 헬퍼 — 상태머신 검증 + 현재 상태 조건부 update (동시 요청 경합 방지) + 감사 로그
+  // 🚀 0105: 처리권 토큰 — 이 요청만의 표식. 전이는 이 토큰을 가진 행에만 적용된다.
+  const leaseToken = crypto.randomUUID();
+
+  // 상태 전이 헬퍼 — 상태머신 검증 + 현재 상태·내 처리권 조건부 update + 처리권 반납 + 감사 로그
   async function transition(fromStatus: string, toStatus: string, extra = {}, reason: string | null = null) {
     if (!canTransition(fromStatus, toStatus)) {
       throw new Error(`illegal_transition:${fromStatus}->${toStatus}`);
     }
     const { data, error } = await service
       .from('gift_orders')
-      .update({ status: toStatus, updated_at: new Date().toISOString(), ...extra })
+      .update({
+        status: toStatus, updated_at: new Date().toISOString(),
+        processing_token: null, processing_at: null,   // 결제 확인의 전이는 모두 마지막 단계 — 처리권 반납
+        ...extra,
+      })
       .eq('id', orderId)
-      .eq('status', fromStatus)     // 다른 요청이 먼저 전이시켰으면 0 rows — 중복 처리 차단
+      .eq('status', fromStatus)
+      .eq('processing_token', leaseToken)   // 처리권을 가진 요청만 — 중복 처리 차단
       .select('id')
       .maybeSingle();
     if (error) throw new Error(error.message);
@@ -85,13 +95,25 @@ Deno.serve(async (req) => {
   if (precheck.action === 'already_paid') return json(200, { status: 'paid' });
   if (precheck.action === 'reject') return json(409, { error: precheck.reason });
 
+  // 1-2. 🚀 0105 처리권 차지 + 결제키 선기록 — 동시에 온 두 번째 요청은 PG 를 부르지 못한다.
+  //   (PG 직후 서버가 죽어도 결제키가 남아 어느 결제인지 찾을 수 있고, 같은 키 재요청으로 마무리된다)
+  const leased = await acquireGiftOrderLease(service, orderId, 'confirm', leaseToken, paymentKey);
+  if (!leased) {
+    const { data: now } = await service.from('gift_orders').select('status, pg_payment_key').eq('id', orderId).maybeSingle();
+    if (now?.status === 'paid' && now.pg_payment_key === paymentKey) return json(200, { status: 'paid' });
+    return json(409, { error: 'in_progress' });
+  }
+
   // 2. PG 승인 + 대조 (금액 위변조 방어의 핵심)
   //   금액은 DB 주문 금액을 보낸다 — 결제 페이지가 다른 금액으로 결제했다면 토스가 승인을 거부한다
   let pgResult;
   try {
     pgResult = await pg.confirm(paymentKey, orderId, order.amount);
   } catch (e) {
-    // 네트워크 등으로 승인 여부를 모름 — 주문을 실패로 확정하지 않는다(created 유지, 재시도 시 회복)
+    // 네트워크 등으로 승인 여부를 모름 — 주문을 실패로 확정하지 않는다(created 유지, 재시도 시 회복).
+    //   처리권만 반납 → 같은 결제키로 다시 시도하면 토스 ALREADY_PROCESSED → 조회 경로로 이어서 마무리
+    await releaseGiftOrderLease(service, orderId, leaseToken);
+    console.error('[confirm-gift-payment] pg.confirm failed', orderId, String(e));
     return json(502, { error: 'pg_unreachable', detail: String(e) });
   }
   const verdict = paymentMatchesOrder(order, pgResult);
@@ -100,13 +122,13 @@ Deno.serve(async (req) => {
     if (pgResult.status === 'DONE') {
       await pg.cancel(paymentKey, `verify_failed:${verdict.reason}`);
     }
-    if (order.status === 'created') {
-      await transition('created', 'pay_failed', { fail_reason: verdict.reason }, verdict.reason);
-    }
+    await transition('created', 'pay_failed', { fail_reason: verdict.reason }, verdict.reason);
     return json(400, { error: verdict.reason });
   }
 
   // 3. 승인 확정 — 수신자 알림은 0033 트리거가 발송. 발급은 수신자의 "받기" 선택 시(claim-gift).
+  //   여기서 DB 기록이 실패하면 주문은 created + 결제키 기록 상태로 남고, 처리권 만료(5분) 뒤 같은 결제키로 재요청하면
+  //   PG 승인이 멱등(providers.ts 계약)이라 paid 로 마무리된다.
   await transition('created', 'paid', { pg_payment_key: paymentKey });
   return json(200, { status: 'paid' });
 });

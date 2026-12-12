@@ -10,8 +10,16 @@
 //   2. 즉시 — chat / comment / log_comment 은 scheduled_for = now(). 즉시 처리.
 //   3. 조용한 시간 (22-6시, **받는 사람의 기준 시간대** users.timezone/0077) —
 //      그 시간에 fall 한 알림은 그 사람의 아침 6시로 미룬다. 해외 거주자도 현지 밤에만 조용하다.
-//   4. 일별 상한 — 사용자당 24h 내 5건. 초과는 다음날로 미룸.
-//      (P1-8 보정: 그룹화된 묶음은 N건이라도 발송 1건으로 카운트)
+//   4. 일별 상한 — 묶음 알림(응원·좋아요)만, 받는 사람 현지 하루 DAILY_CAP 건. 초과는 푸시만 생략(벨엔 보임).
+//      (P1-8 보정: 그룹화된 묶음은 N건이라도 발송 1건으로 카운트 — DB count_capped_sent(0099) 가 집계)
+//
+// 규모 대비 (0099, 2026-12-12):
+//   - 선점(claim/lease): claim_pending_notifications 가 보낼 행에 claimed_at 을 찍고 가져간다
+//     (for update skip locked → 겹친 실행이 같은 행을 못 집음 = 이중 발송 방지).
+//     실행이 죽어 sent_at 이 안 찍힌 행은 5분 뒤 다시 집힌다. 한 실행 안에서 BATCH 씩 반복(시간 예산 내).
+//   - 일시적 발송 실패(네트워크·타임아웃·429·5xx)는 선점을 풀어 다음 실행에 재시도. 죽은 토큰(DeviceNotRegistered)은 삭제.
+//   - 활성 멤버 50명 초과 방은 인증·기록·대화 알림 자체가 만들어지지 않는다(DB 트리거 is_crowd_room 에서 처리).
+//   - 보관: 보낸 지 60일 지난 알림은 매 실행 끝에 prune_notification_queue 로 지운다.
 //
 // 인증 (P1-7 보강):
 //   FLUSH_NOTIFICATIONS_SECRET 환경 변수와 Authorization 헤더 (Bearer ...) 일치 필수.
@@ -42,6 +50,14 @@ const DAILY_CAP = 20;   // 묶음 알림(응원·좋아요) 1일 푸시 천장 (
 //    낮에 생긴 알림이 전부 "내일 6시"로 밀리는 굶김 루프가 있었음. 2026-06-20 수정)
 const CAPPED_KINDS = new Set(['cheer_batch', 'log_like_batch']);
 
+const BATCH = 500;                 // 한 번에 선점할 알림 수
+const TIME_BUDGET_MS = 40_000;     // 이만큼 지나면 다음 배치를 안 집는다 — 매 1분 cron 이 겹치지 않게
+const ID_CHUNK = 100;              // .in(...) 한 번에 넣는 id 수 — id 목록이 URL 에 실려 길이 한도를 넘지 않게
+const CAP_RPC_CHUNK = 500;         // count_capped_sent 한 번에 넣는 수신자 수 — 응답 1,000행 상한 아래로
+const EPN_CHUNK = 100;             // EPN 한 번에 100개 권장
+const EPN_CONCURRENCY = 4;         // EPN 요청 동시 개수
+const EPN_TIMEOUT_MS = 10_000;     // EPN 요청 하나가 이보다 오래 걸리면 끊고 재시도 대상으로
+
 Deno.serve(async (req) => {
   // 🚀 P1-7: Authorization 검증 — secret 미일치 시 401
   const expected = Deno.env.get('FLUSH_NOTIFICATIONS_SECRET');
@@ -66,31 +82,60 @@ Deno.serve(async (req) => {
   const { error: acErr } = await supabase.rpc('notify_recruit_autoclose');
   if (acErr) console.error('[flush] autoclose notify failed', acErr);
 
-  const nowUtc = new Date();
-  const nowMs = nowUtc.getTime();
-  // 조용시간은 전역이 아니라 **받는 사람마다** 다르다 — 아래에서 수신자 시간대로 판정한다.
+  // 조용시간은 전역이 아니라 **받는 사람마다** 다르다 — processBatch 에서 수신자 시간대로 판정한다.
   // (구버전은 KST 22-6 을 전역으로 봐서, 런던 사용자는 현지 낮 알림이 통째로 보류됐다 밤에 몰려 왔다)
 
-  // 1. scheduled_for <= now & sent_at IS NULL 가져옴
-  const { data: pending, error: pErr } = await supabase
-    .from('notification_queue')
-    .select('id, user_id, kind, challenge_id, proof_id, log_id, actor_id, preview')
-    .lte('scheduled_for', nowUtc.toISOString())
-    .is('sent_at', null)
-    .limit(500);
-  if (pErr) {
-    console.error('[flush] pending fetch failed', pErr);
-    return new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 });
-  }
-  if (!pending || pending.length === 0) {
-    return new Response(JSON.stringify({ processed: 0 }), { status: 200 });
+  // 1. 보낼 차례가 된 알림을 BATCH 씩 선점 → 처리. 다 비우거나 시간 예산을 넘기면 멈춘다.
+  const startedMs = Date.now();
+  const totals = { processed: 0, sent: 0, quiet_rescheduled: 0, batches: 0 };
+  let claimFailed = false;
+  while (true) {
+    const { data: claimed, error: cErr } = await supabase.rpc('claim_pending_notifications', { p_limit: BATCH });
+    if (cErr) {
+      console.error('[flush] claim failed', cErr);
+      claimFailed = true;
+      break;
+    }
+    const pending = claimed ?? [];
+    if (pending.length === 0) break;
+    totals.batches += 1;
+
+    const result = await processBatch(supabase, pending);
+    totals.processed += result.processed;
+    totals.sent += result.sent;
+    totals.quiet_rescheduled += result.quietRescheduled;
+
+    if (result.stop) break;                                     // 조회 실패·일시적 발송 실패 → 다음 실행에 맡긴다
+    if (pending.length < BATCH) break;                          // 더 보낼 게 없다
+    if (Date.now() - startedMs > TIME_BUDGET_MS) break;         // 다음 cron 과 겹치지 않게
   }
 
-  // 2. 수신자별 기준 시간대(0077) 로드 → 지금 그 사람의 밤(22-6시)인 알림만 아침 6시로 미룬다
+  // 2. 보낸 지 60일 지난 알림 정리 (0099) — 실패해도 이번 실행은 성공으로 둔다
+  const { data: pruned, error: prErr } = await supabase.rpc('prune_notification_queue');
+  if (prErr) console.error('[flush] prune failed', prErr);
+
+  if (claimFailed && totals.batches === 0) {
+    return new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 });
+  }
+  return new Response(JSON.stringify({ ...totals, pruned: pruned ?? 0 }), { status: 200 });
+});
+
+// 🚀 배치 하나 처리: 조용시간 미루기 → 수신자 정보 조회 → 메시지 조립 → EPN 발송 → sent 마킹 / 선점 해제
+//   stop=true 면 호출부가 루프를 멈춘다(조회 실패 또는 일시적 발송 실패 — 바로 다시 집어 두드리지 않게).
+async function processBatch(supabase, pending: any[]): Promise<{ processed: number; sent: number; quietRescheduled: number; stop: boolean }> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  // 1. 수신자별 기준 시간대(0077) 로드 → 지금 그 사람의 밤(22-6시)인 알림만 아침 6시로 미룬다
   const allUserIds = [...new Set(pending.map(p => p.user_id))];
-  const { data: tzRows } = await supabase.from('users').select('id, timezone').in('id', allUserIds);
+  const tzRes = await selectInChunks(supabase, 'users', 'id, timezone', 'id', allUserIds);
+  if (tzRes.error) {
+    console.error('[flush] users timezone fetch failed — batch released', tzRes.error);
+    await releaseClaims(supabase, pending.map(p => p.id));
+    return { processed: 0, sent: 0, quietRescheduled: 0, stop: true };
+  }
   const tzByUser = new Map<string, string>();
-  for (const u of (tzRows ?? [])) tzByUser.set(u.id, u.timezone || DEFAULT_TIMEZONE);
+  for (const u of tzRes.data) tzByUser.set(u.id, u.timezone || DEFAULT_TIMEZONE);
 
   const quietRows = [];
   const awake = [];
@@ -99,7 +144,8 @@ Deno.serve(async (req) => {
     if (isQuietHour(nowMs, tz)) quietRows.push(row);
     else awake.push(row);
   }
-  // 깨어날 시각도 사람마다 다르다 → 같은 시각끼리 묶어 한 번씩 update
+  // 깨어날 시각도 사람마다 다르다 → 같은 시각끼리 묶어 한 번씩 update.
+  // 선점도 함께 푼다(claimed_at=null) — 그 시각이 되면 다시 집히도록.
   if (quietRows.length > 0) {
     const byWakeUp = new Map<string, string[]>();
     for (const row of quietRows) {
@@ -110,55 +156,47 @@ Deno.serve(async (req) => {
       byWakeUp.set(wakeUpIso, ids);
     }
     for (const [wakeUpIso, ids] of byWakeUp) {
-      await supabase.from('notification_queue').update({ scheduled_for: wakeUpIso }).in('id', ids);
+      const { error } = await updateInChunks(supabase, 'notification_queue', { scheduled_for: wakeUpIso, claimed_at: null }, 'id', ids);
+      // 실패해도 선점이 5분 뒤 풀려 다시 판정된다(그때도 밤이면 다시 미룸)
+      if (error) console.error('[flush] quiet reschedule failed', error);
     }
   }
   if (awake.length === 0) {
-    return new Response(JSON.stringify({ rescheduled: quietRows.length, reason: 'quiet_hours' }), { status: 200 });
+    return { processed: 0, sent: 0, quietRescheduled: quietRows.length, stop: false };
   }
 
-  // 3. user 별 prefs / device_tokens / 일별 카운트 일괄 fetch
+  // 2. user 별 prefs / device_tokens / 오늘 상한 소비량 일괄 fetch
   //    🚀 P1-8: 카운팅을 "그룹 단위" 로 — cheer_batch/log_like_batch 같은 묶음은
   //    N row 라도 push 1건. 같은 (user_id, kind, proof_id|log_id) 가 같은 발송이므로
-  //    distinct 집계로 보정.
+  //    distinct 집계로 보정. 집계는 DB(count_capped_sent, 0099)가 수신자 현지 자정 기준으로 한다.
   const userIds = [...new Set(awake.map(p => p.user_id))];
-  const [prefsRes, tokensRes, dailyRes] = await Promise.all([
-    supabase.from('notification_prefs').select('*').in('user_id', userIds),
-    supabase.from('device_tokens').select('*').in('user_id', userIds),
-    supabase.from('notification_queue')
-      // 상한 창(하루)도 사람마다 다르다 → 가장 이른 하루 시작으로 넓게 받아 아래에서 사람별로 자른다
-      .select('user_id, kind, proof_id, log_id, sent_at')
-      .in('user_id', userIds)
-      .gte('sent_at', earliestLocalDayStartIso(nowMs, userIds, tzByUser))
-      .not('sent_at', 'is', null),
+  const [prefsRes, tokensRes, capRes] = await Promise.all([
+    selectInChunks(supabase, 'notification_prefs', '*', 'user_id', userIds),
+    selectInChunks(supabase, 'device_tokens', '*', 'user_id', userIds),
+    fetchCappedCounts(supabase, userIds, tzByUser, nowMs),
   ]);
+  if (prefsRes.error || tokensRes.error || capRes.error) {
+    // 끄기 설정·상한을 모르는 채로 보내면 안 된다 → 이 배치는 통째로 다음 실행에
+    console.error('[flush] recipient lookup failed — batch released', prefsRes.error ?? tokensRes.error ?? capRes.error);
+    await releaseClaims(supabase, awake.map(p => p.id));
+    return { processed: 0, sent: 0, quietRescheduled: quietRows.length, stop: true };
+  }
   const prefsByUser = new Map<string, any>();
-  for (const p of (prefsRes.data ?? [])) prefsByUser.set(p.user_id, p);
+  for (const p of prefsRes.data) prefsByUser.set(p.user_id, p);
   const tokensByUser = new Map<string, string[]>();
-  for (const t of (tokensRes.data ?? [])) {
+  for (const t of tokensRes.data) {
     const arr = tokensByUser.get(t.user_id) ?? [];
     arr.push(t.expo_token);
     tokensByUser.set(t.user_id, arr);
   }
-  // 그룹 키로 dedupe — 같은 batch 발송 그룹은 1회만 카운트.
-  // 개별 알림(chat/comment/log_comment/creator_notice) 은 row 별로 1회 push 이므로 그대로 카운트.
-  const sentTodayByUser = new Map<string, number>();
-  const seenBatchGroups = new Set<string>();
-  for (const row of (dailyRes.data ?? []) as any[]) {
-    // 상한은 묶음 알림(응원·좋아요)만 소비 — 즉시 알림(댓글·대화·인증·기록)은 카운트 X
-    if (!CAPPED_KINDS.has(row.kind)) continue;
-    // 그 사람의 "오늘"(현지 자정 이후)에 나간 것만 상한에 넣는다
-    if (Date.parse(row.sent_at) < startOfLocalDayUtcMs(nowMs, tzByUser.get(row.user_id) ?? DEFAULT_TIMEZONE)) continue;
-    const groupKey = `${row.user_id}|${row.kind}|${row.proof_id ?? row.log_id ?? ''}`;
-    if (seenBatchGroups.has(groupKey)) continue;   // 같은 묶음 그룹은 1회만
-    seenBatchGroups.add(groupKey);
-    sentTodayByUser.set(row.user_id, (sentTodayByUser.get(row.user_id) ?? 0) + 1);
-  }
+  const sentTodayByUser = capRes.counts;
 
-  // 4. 묶음 / 즉시 분리해 messages 조립
+  // 3. 묶음 / 즉시 분리해 messages 조립
   type EpnMessage = { to: string; title: string; body: string; data?: any; sound?: 'default' | null };
   const messages: EpnMessage[] = [];
-  const toMarkSent: string[] = [];
+  const messageGroupIdx: number[] = [];   // messages[i] 가 속한 발송 그룹 (sendGroups 의 인덱스)
+  const sendGroups: string[][] = [];      // 실제로 푸시를 보내는 그룹별 큐 행 id
+  const toMarkSent: string[] = [];        // 보낼 것 없이 끝나는 행(끄기·상한·토큰 없음) + 발송 확정 행
   const dailyLeft = new Map<string, number>();
   for (const uid of userIds) {
     dailyLeft.set(uid, Math.max(0, DAILY_CAP - (sentTodayByUser.get(uid) ?? 0)));
@@ -201,6 +239,8 @@ Deno.serve(async (req) => {
       toMarkSent.push(...rows.map(r => r.id));
       continue;
     }
+    const groupIdx = sendGroups.length;
+    sendGroups.push(rows.map(r => r.id));
     for (const tok of tokens) {
       messages.push({
         to: tok,
@@ -215,8 +255,8 @@ Deno.serve(async (req) => {
           log_id: head.log_id,
         },
       });
+      messageGroupIdx.push(groupIdx);
     }
-    toMarkSent.push(...rows.map(r => r.id));
     if (isCapped) {
       // 상한 예산은 묶음 알림이 실제 발송될 때만 소비
       const left = dailyLeft.get(head.user_id) ?? 0;
@@ -224,32 +264,146 @@ Deno.serve(async (req) => {
     }
   }
 
-  // 5. EPN 발송 (batch)
-  if (messages.length > 0) {
-    const chunked = chunk(messages, 100);     // EPN 한 번에 100개 권장
-    for (const c of chunked) {
-      await fetch(EPN_ENDPOINT, {
+  // 4. EPN 발송 → 그룹별 결과 판정
+  //   그룹의 메시지 중 하나라도 접수(ok)됐거나 영구 실패면 sent 로 마킹(영구 실패를 계속 돌리지 않게).
+  //   전부 일시적 실패면 선점을 풀어 다음 실행에 재시도.
+  const { outcomes, deadTokens } = await sendToExpo(messages);
+  const groupSettled = new Array(sendGroups.length).fill(false);
+  let accepted = 0;
+  outcomes.forEach((outcome, i) => {
+    if (outcome === 'ok') accepted += 1;
+    if (outcome !== 'retry') groupSettled[messageGroupIdx[i]] = true;
+  });
+  const toRelease: string[] = [];
+  sendGroups.forEach((ids, g) => {
+    if (groupSettled[g]) toMarkSent.push(...ids);
+    else toRelease.push(...ids);
+  });
+
+  // 5. sent_at 마킹
+  if (toMarkSent.length > 0) {
+    const { error } = await updateInChunks(supabase, 'notification_queue', { sent_at: nowIso }, 'id', toMarkSent);
+    // 실패하면 선점이 5분 뒤 풀려 같은 알림이 한 번 더 나갈 수 있다 — 드문 경우라 감수한다
+    if (error) console.error('[flush] mark sent failed', error);
+  }
+  // 6. 일시적 실패 행은 선점 해제 → 다음 실행이 다시 집는다
+  if (toRelease.length > 0) {
+    console.error(`[flush] EPN retryable failure — ${toRelease.length} rows released`);
+    await releaseClaims(supabase, toRelease);
+  }
+  // 7. 기기에서 지워진 토큰(DeviceNotRegistered) 정리
+  if (deadTokens.length > 0) {
+    const { error } = await deleteInChunks(supabase, 'device_tokens', 'expo_token', deadTokens);
+    if (error) console.error('[flush] dead token delete failed', error);
+  }
+
+  return {
+    processed: toMarkSent.length,
+    sent: accepted,
+    quietRescheduled: quietRows.length,
+    // EPN 이 흔들리는 중이면 이번 실행에선 더 두드리지 않는다(풀린 행을 바로 다시 집는 루프 방지)
+    stop: toRelease.length > 0,
+  };
+}
+
+// 🚀 EPN 발송 — 100개씩, 4묶음 동시, 요청당 10초 타임아웃.
+//   메시지별 결과: ok(접수) / permanent(4xx — 다시 보내도 안 됨) / retry(네트워크·타임아웃·429·5xx).
+//   ※ 2단계 영수증(receipts API) 조회는 하지 않는다 — 범위 밖. 접수(ticket) 단계 오류만 본다.
+async function sendToExpo(messages: any[]): Promise<{ outcomes: ('ok' | 'permanent' | 'retry')[]; deadTokens: string[] }> {
+  const outcomes: ('ok' | 'permanent' | 'retry')[] = new Array(messages.length).fill('retry');
+  const deadTokens = new Set<string>();
+  const mark = (idxs: number[], outcome: 'ok' | 'permanent' | 'retry') => { for (const i of idxs) outcomes[i] = outcome; };
+
+  async function sendChunk(idxs: number[]) {
+    const body = idxs.map(i => messages[i]);
+    let res: Response;
+    try {
+      res = await fetch(EPN_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(c),
-      }).catch(e => console.error('[flush] EPN POST failed', e));
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(EPN_TIMEOUT_MS),
+      });
+    } catch (e) {
+      console.error('[flush] EPN POST failed', e);
+      mark(idxs, 'retry');
+      return;
     }
+    if (res.status === 429 || res.status >= 500) {
+      console.error('[flush] EPN retryable status', res.status, await res.text().catch(() => ''));
+      mark(idxs, 'retry');
+      return;
+    }
+    if (!res.ok) {
+      console.error('[flush] EPN rejected request', res.status, await res.text().catch(() => ''));
+      mark(idxs, 'permanent');
+      return;
+    }
+    mark(idxs, 'ok');
+    // 접수 응답의 tickets 는 보낸 메시지 순서와 1:1
+    let json: any = null;
+    try { json = await res.json(); } catch (e) { console.error('[flush] EPN ticket parse failed', e); return; }
+    const tickets = Array.isArray(json?.data) ? json.data : [];
+    tickets.forEach((ticket: any, k: number) => {
+      if (ticket?.status !== 'error') return;
+      const msg = body[k];
+      if (!msg) return;
+      if (ticket.details?.error === 'DeviceNotRegistered') deadTokens.add(msg.to);
+      else console.error('[flush] EPN ticket error', ticket.details?.error ?? ticket.message);
+    });
   }
 
-  // 6. sent_at 마킹
-  if (toMarkSent.length > 0) {
-    await supabase
-      .from('notification_queue')
-      .update({ sent_at: nowUtc.toISOString() })
-      .in('id', toMarkSent);
+  const indexChunks = chunk(messages.map((_, i) => i), EPN_CHUNK);
+  for (const wave of chunk(indexChunks, EPN_CONCURRENCY)) {
+    await Promise.all(wave.map(sendChunk));
   }
+  return { outcomes, deadTokens: [...deadTokens] };
+}
 
-  return new Response(JSON.stringify({
-    processed: toMarkSent.length,
-    sent: messages.length,
-    quiet_rescheduled: quietRows.length,
-  }), { status: 200 });
-});
+// 🚀 수신자별 오늘(현지 자정 이후) 소비한 묶음 알림 그룹 수 — DB 집계(0099). POST 본문이라 URL 길이 무관.
+async function fetchCappedCounts(supabase, userIds: string[], tzByUser: Map<string, string>, nowMs: number) {
+  const counts = new Map<string, number>();
+  for (const part of chunk(userIds, CAP_RPC_CHUNK)) {
+    const since = part.map(uid => new Date(startOfLocalDayUtcMs(nowMs, tzByUser.get(uid) ?? DEFAULT_TIMEZONE)).toISOString());
+    const { data, error } = await supabase.rpc('count_capped_sent', { p_user_ids: part, p_since: since });
+    if (error) return { counts: null, error };
+    for (const r of (data ?? [])) counts.set(r.user_id, r.n);
+  }
+  return { counts, error: null };
+}
+
+// ─── id 목록 조회/수정/삭제 — ID_CHUNK 개씩 나눠 보낸다 (id 가 URL 쿼리에 실려 길이 한도가 있다) ─────
+async function selectInChunks(supabase, table: string, columns: string, column: string, values: string[]) {
+  const rows: any[] = [];
+  for (const part of chunk(values, ID_CHUNK)) {
+    const { data, error } = await supabase.from(table).select(columns).in(column, part);
+    if (error) return { data: null, error };
+    rows.push(...(data ?? []));
+  }
+  return { data: rows, error: null };
+}
+
+async function updateInChunks(supabase, table: string, patch: Record<string, unknown>, column: string, values: string[]) {
+  for (const part of chunk(values, ID_CHUNK)) {
+    const { error } = await supabase.from(table).update(patch).in(column, part);
+    if (error) return { error };
+  }
+  return { error: null };
+}
+
+async function deleteInChunks(supabase, table: string, column: string, values: string[]) {
+  for (const part of chunk(values, ID_CHUNK)) {
+    const { error } = await supabase.from(table).delete().in(column, part);
+    if (error) return { error };
+  }
+  return { error: null };
+}
+
+// 선점 해제 — 다음 실행이 다시 집도록. 실패해도 선점은 5분 뒤 자동으로 풀린다.
+async function releaseClaims(supabase, ids: string[]) {
+  const { error } = await updateInChunks(supabase, 'notification_queue', { claimed_at: null }, 'id', ids);
+  if (error) console.error('[flush] release claims failed', error);
+}
 
 // ─── helpers ──────────────────────────
 function checkPref(kind: string, prefs: any): boolean {
@@ -287,12 +441,18 @@ function composeMessage(kind: string, rows: any[]): { title: string; body: strin
 
 // ─── 시간대 계산 (0077) ─────
 // Deno 는 완전한 ICU 를 내장하므로 Intl 로 계산한다. 알 수 없는 시간대는 기본값으로 폴백.
+// 포매터 생성은 비싸서 시간대별로 한 번만 만들어 둔다(배치당 수천 번 호출됨). 생성에 실패한 시간대는 캐시 안 함.
+const dtfByTimezone = new Map<string, Intl.DateTimeFormat>();
 function localParts(ms: number, tz: string): { y: number; mo: number; d: number; h: number; mi: number } {
   try {
-    const dtf = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz, hour12: false,
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    });
+    let dtf = dtfByTimezone.get(tz);
+    if (!dtf) {
+      dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz, hour12: false,
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+      });
+      dtfByTimezone.set(tz, dtf);
+    }
     const p: Record<string, string> = {};
     for (const part of dtf.formatToParts(new Date(ms))) p[part.type] = part.value;
     // 분까지 읽는 이유: 인도(+5:30)처럼 30·45분 오프셋 시간대에서 시(hour)만 보면 오프셋이 어긋난다
@@ -333,16 +493,6 @@ function next6amUtcMs(nowMs: number, tz: string): number {
 function startOfLocalDayUtcMs(nowMs: number, tz: string): number {
   const { y, mo, d } = localParts(nowMs, tz);
   return zonedMs(y, mo, d, 0, tz);
-}
-
-// 여러 수신자의 하루 시작 중 가장 이른 것 — 한 번의 쿼리로 넓게 받아오기 위한 하한
-function earliestLocalDayStartIso(nowMs: number, userIds: string[], tzByUser: Map<string, string>): string {
-  let earliest = startOfLocalDayUtcMs(nowMs, DEFAULT_TIMEZONE);
-  for (const uid of userIds) {
-    const ms = startOfLocalDayUtcMs(nowMs, tzByUser.get(uid) ?? DEFAULT_TIMEZONE);
-    if (ms < earliest) earliest = ms;
-  }
-  return new Date(earliest).toISOString();
 }
 
 function chunk<T>(arr: T[], n: number): T[][] {

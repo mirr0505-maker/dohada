@@ -369,10 +369,19 @@ export async function adminRefundGiftOrder(orderId: string, reason: string): Pro
 }
 
 // Edge Function 에러 본문에서 서버 reason 추출 (예: daily_limit_exceeded)
+// 🚀 0105 동시 처리 방지로 새로 생긴 서버 응답 — 코드 대신 안내 문구로
+const FN_ERROR_MESSAGES: Record<string, string> = {
+  in_progress: '이미 처리 중이에요. 잠시 후 다시 확인해주세요.',
+  pg_unreachable: '결제 확인이 지연되고 있어요. 잠시 후 다시 시도해주세요.',
+  pg_cancel_failed: '환불 처리가 지연되고 있어요. 잠시 후 다시 시도해주세요.',
+  refund_pending: '발급에 실패해 환불을 진행 중이에요. 운영팀이 확인할게요.',
+  payment_key_mismatch: '결제 정보가 주문과 맞지 않아요. 처음부터 다시 시도해주세요.',
+};
+
 async function describeFnError(error: any): Promise<string> {
   try {
     const body = await error?.context?.json?.();
-    if (body?.error) return String(body.error);
+    if (body?.error) return FN_ERROR_MESSAGES[String(body.error)] ?? String(body.error);
   } catch { /* 본문 파싱 실패 시 기본 메시지 */ }
   return error?.message ?? String(error);
 }

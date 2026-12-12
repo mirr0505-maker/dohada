@@ -16,6 +16,7 @@
 // @ts-nocheck — Deno globals (Deno, crypto.subtle) 사용. Node TS 검증에서 제외.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { consumeRateLimit, RATE_LIMITED_MESSAGE } from '../_shared/rateLimit.ts';
 
 const ACCOUNT_ID = Deno.env.get('R2_ACCOUNT_ID')!;
 const ACCESS_KEY = Deno.env.get('R2_ACCESS_KEY_ID')!;
@@ -25,6 +26,14 @@ const PUBLIC_BASE = Deno.env.get('R2_PUBLIC_BASE_URL') ?? '';
 const REGION = 'auto';
 const SERVICE = 's3';
 const EXPIRES = 300; // 5분
+
+// 🚀 0103 / 규모 대비 7단계: 장당 크기 상한 + 사용자별 발급 속도 제한.
+//   앱은 1600px JPEG 로 줄여 올려 보통 1MB 미만 — 줄이는 기능이 없는 옛 빌드의 원본 사진까지 감안해 15MB.
+//   크기를 보내면 그 값을 서명(content-length)에 넣어, 신고한 크기와 다른 파일은 저장소가 받지 않는다.
+//   ⚠️ 전환기: 크기를 안 보내는 옛 앱 버전은 지금처럼 크기 서명 없이 허용 — 전원 업데이트 후 '크기 필수'로 바꿀 것(SCALE_PLAN).
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const RATE_PER_MINUTE = 30;
+const RATE_PER_DAY = 300;
 
 // 업로드 허용 형식 = 사진만. 확장자는 이 목록에서만 고르고, Content-Type 은 서버가 확장자로 정한다
 // (클라가 보낸 contentType 은 쓰지 않음). 서명에 Content-Type 을 넣어 업로드도 이 형식으로만 받는다.
@@ -52,12 +61,24 @@ Deno.serve(async (req) => {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return jsonRes({ error: 'Unauthorized' }, 401);
 
+  if (!(await consumeRateLimit(user.id, 'r2-presign', RATE_PER_MINUTE, RATE_PER_DAY))) {
+    return jsonRes({ error: 'rate_limited', message: RATE_LIMITED_MESSAGE }, 429);
+  }
+
   // body 파싱
-  let body: { ext?: string } = {};
+  let body: { ext?: string; size?: number } = {};
   try { body = await req.json(); } catch { /* empty */ }
   const ext = String(body.ext ?? 'jpg').toLowerCase();
   const contentType = IMAGE_CONTENT_TYPES[ext];
   if (!contentType) return jsonRes({ error: 'unsupported_type' }, 400);
+
+  // 크기: 보냈으면 양의 정수 + 상한 이하만. 안 보냈으면(옛 앱) null → 크기 서명 없이 기존 동작
+  let size: number | null = null;
+  if (body.size !== undefined && body.size !== null) {
+    size = Number(body.size);
+    if (!Number.isInteger(size) || size <= 0) return jsonRes({ error: 'invalid_size' }, 400);
+    if (size > MAX_UPLOAD_BYTES) return jsonRes({ error: 'too_large', maxBytes: MAX_UPLOAD_BYTES }, 413);
+  }
 
   // 키: proofs/<user_id>/<yyyymmdd>/<random>.ext  — 사용자별 폴더로 충돌 방지
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -70,7 +91,7 @@ Deno.serve(async (req) => {
 
   // SigV4 query-string signing (presigned URL)
   const signed = await presignPut({
-    host, key: `/${BUCKET}/${key}`, contentType,
+    host, key: `/${BUCKET}/${key}`, contentType, contentLength: size,
     accessKey: ACCESS_KEY, secretKey: SECRET_KEY, region: REGION, service: SERVICE,
     expires: EXPIRES,
   });
@@ -90,7 +111,7 @@ Deno.serve(async (req) => {
 
 // ─── SigV4 presign (PUT) ─────────────────────────────────────
 async function presignPut(p: {
-  host: string; key: string; contentType: string;
+  host: string; key: string; contentType: string; contentLength: number | null;
   accessKey: string; secretKey: string; region: string; service: string; expires: number;
 }) {
   const now = new Date();
@@ -99,12 +120,17 @@ async function presignPut(p: {
   const credentialScope = `${dateStamp}/${p.region}/${p.service}/aws4_request`;
   const credential = `${p.accessKey}/${credentialScope}`;
 
+  // 서명할 헤더 — 크기를 받았으면 content-length 도 묶는다 (이름 알파벳순이어야 SigV4 가 맞는다)
+  const signedHeaders = p.contentLength !== null ? 'content-length;content-type;host' : 'content-type;host';
+  const canonicalHeaders = (p.contentLength !== null ? `content-length:${p.contentLength}\n` : '')
+    + `content-type:${p.contentType}\nhost:${p.host}\n`;
+
   const params = new URLSearchParams({
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
     'X-Amz-Credential': credential,
     'X-Amz-Date': amzDate,
     'X-Amz-Expires': String(p.expires),
-    'X-Amz-SignedHeaders': 'content-type;host',
+    'X-Amz-SignedHeaders': signedHeaders,
   });
   params.sort();
 
@@ -112,8 +138,8 @@ async function presignPut(p: {
     'PUT',
     p.key,
     params.toString(),
-    `content-type:${p.contentType}\nhost:${p.host}\n`,
-    'content-type;host',
+    canonicalHeaders,
+    signedHeaders,
     'UNSIGNED-PAYLOAD',
   ].join('\n');
 

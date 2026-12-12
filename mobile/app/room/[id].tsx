@@ -9,7 +9,7 @@ import { Screen } from '@/components/Screen';
 import { colors, fontFamily, fontSize, fontWeight, radius, shadow } from '@/lib/tokens';
 import { useSession } from '@/lib/session';
 import {
-  fetchRoomData, toggleCheer, pauseMembership, resumeMembership, giveUpMembership, setRecruitLock,
+  fetchRoomData, fetchRoomProofsPage, toggleCheer, pauseMembership, resumeMembership, giveUpMembership, setRecruitLock,
   fetchChallengePledges, togglePledgeFulfilled, deletePledge, type ChallengePledge,
   blockUser, deleteProof, type ReportTargetType,
 } from '@/lib/db';
@@ -48,6 +48,7 @@ import { reportError } from '@/lib/sentry';
 import { haptic } from '@/lib/haptics';
 import { computeProgress, isSuccess, isShortOfGoal, didFinishThrough, isFinished, getFarewellState, isRecruiting, streakMilestone, memberTargetProofCount, PAUSE_CREDIT_RATIO } from '@/lib/stats';
 import type { MemberPause } from '@/lib/stats';   // 🚀 0078: 잠시 멈춤 구간 (멤버별)
+import type { JudgeProof } from '@/lib/proofFacts';   // 🚀 0098: 판정용 인증 목록
 import { StreakMedal } from '@/components/challenge/StreakMedal';
 import { HostMark, HostAvatarRing } from '@/components/HostMark';
 import * as SecureStore from 'expo-secure-store';
@@ -92,7 +93,15 @@ export default function ChallengeRoom() {
   const [todayCheckedCount, setTodayCheckedCount] = useState(0);
   // 🚀 0075: 완주자 수 — 조직이 완주 매칭 기부를 약정한 하다의 현황 탭에서만 쓴다 (위와 같은 이유로 db 에서 계산)
   const [completerCount, setCompleterCount] = useState(0);
-  const [proofs, setProofs] = useState<ProofWithRelations[]>([]);
+  const [proofs, setProofs] = useState<ProofWithRelations[]>([]);   // 인증 피드 (페이지 단위로 이어 받음)
+  // 🚀 0098: 판정용 인증 목록 — 피드 페이지가 아니라 서버 재료(room_proof_facts)를 펼친 전체.
+  //   성공·완주·다짐 정산·현황·명단·박제는 전부 이걸로 판정한다 (피드로 판정하면 오래된 인증이 빠진다).
+  const [judgeProofs, setJudgeProofs] = useState<JudgeProof[]>([]);
+  const [totalProofs, setTotalProofs] = useState(0);   // 헤더·ImpactModal 인증 총수
+  const [totalCheers, setTotalCheers] = useState(0);   // 헤더 "함께 만든 변화" 응원 총합
+  // 피드 다음 페이지 커서 (null = 더 없음) + 이어 받기 중복 방지
+  const [proofsNextBefore, setProofsNextBefore] = useState<string | null>(null);
+  const loadingMoreRef = useRef(false);
   // 🚀 0078: 이 방의 잠시 멈춤 구간 전체 — 멈춘 만큼 목표에서 빼주려면 판정 함수에 넘겨야 한다
   const [pauses, setPauses] = useState<MemberPause[]>([]);
   const [totalLogs, setTotalLogs] = useState(0);   // 박제 통계·ImpactModal 용 기록 수
@@ -166,6 +175,10 @@ export default function ChallengeRoom() {
       setTodayCheckedCount(data.todayCheckedCount);
       setCompleterCount(data.completerCount);
       setProofs(data.proofs);
+      setProofsNextBefore(data.proofsNextBefore);
+      setJudgeProofs(data.judgeProofs);
+      setTotalProofs(data.totalProofs);
+      setTotalCheers(data.totalCheers);
       setPauses(data.pauses);
       setTotalLogs(data.totalLogs);
       // 받은 한잔은 부가 정보 — 실패해도 방 로딩을 막지 않음
@@ -182,6 +195,24 @@ export default function ChallengeRoom() {
       setRefreshing(false);
     }
   }, [id, myUserId]);
+
+  // 🚀 0098: 피드 끝에 닿으면 더 오래된 인증 한 페이지를 이어 붙인다 (id 중복 제거)
+  const loadMoreProofs = useCallback(async () => {
+    if (!id || !myUserId || !proofsNextBefore || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    try {
+      const page = await fetchRoomProofsPage(id, myUserId, { before: proofsNextBefore });
+      setProofs(prev => {
+        const seen = new Set(prev.map(p => p.id));
+        return [...prev, ...page.proofs.filter(p => !seen.has(p.id))];
+      });
+      setProofsNextBefore(page.nextBefore);
+    } catch (e: any) {
+      reportError(e, { where: 'room/fetchRoomProofsPage', challengeId: id });
+    } finally {
+      loadingMoreRef.current = false;
+    }
+  }, [id, myUserId, proofsNextBefore]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -452,17 +483,18 @@ export default function ChallengeRoom() {
   }, [challenge, myUserId, joining, load]);
 
   // 내가 한 인증만 필터
+  // 🚀 0098: 판정용 전체(judgeProofs) 기준 — 피드 페이지로 판정하면 오래된 인증이 빠진다
   const myProofs = useMemo(
-    () => proofs.filter(p => p.user_id === myUserId),
-    [proofs, myUserId],
+    () => judgeProofs.filter(p => p.user_id === myUserId),
+    [judgeProofs, myUserId],
   );
   // 헤더 🏆/🏁 배지용 완주 판정 주체 — cheered 방은 도전 주체가 개설자 1명이므로
   // 응원자 본인 인증이 아니라 개설자(도전자) 인증 기준으로 판정.
   const badgeProofs = useMemo(
     () => challenge?.kind === 'cheered'
-      ? proofs.filter(p => p.user_id === challenge.creator_id)
+      ? judgeProofs.filter(p => p.user_id === challenge.creator_id)
       : myProofs,
-    [challenge, proofs, myProofs],
+    [challenge, judgeProofs, myProofs],
   );
   // 완주 판정 주체의 합류 시각 — 늦합류자는 합류일 기준 비례 완주 (v2.8)
   const subjectJoinedAt = useMemo(() => {
@@ -487,12 +519,6 @@ export default function ChallengeRoom() {
     () => (challenge ? computeProgress(challenge) : null),
     [challenge],
   );
-  // 헤더 "함께 만든 변화" 응원 총합 — early return 위로 (Hooks 순서 안정성)
-  const totalCheers = useMemo(
-    () => proofs.reduce((sum, p) => sum + p.cheer_count, 0),
-    [proofs],
-  );
-
   // 잠시 멈춤 상태 (오늘이 paused_until 이전)
   const isPaused = useMemo(() => {
     if (!me?.paused_until) return false;
@@ -629,8 +655,6 @@ export default function ChallengeRoom() {
     );
   }
 
-  // ─── 헤더 통계 (v4 함께 만든 변화) ───────────────────
-  const totalProofs = proofs.length;
   // 종료 방 — 초대·멈춤은 회색 비활성 + 안내 (탭·열람은 회고용으로 유지)
   const finished = isFinished(challenge);
   const onFinishedNotice = () => {
@@ -1117,6 +1141,8 @@ export default function ChallengeRoom() {
           data={proofs}
           keyExtractor={p => p.id}
           contentContainerStyle={styles.feed}
+          onEndReached={loadMoreProofs}
+          onEndReachedThreshold={0.5}
           onScrollToIndexFailed={(info) => {
             // 카드 높이가 가변이라 측정 전엔 scrollToIndex 가 실패할 수 있음 — 근사 위치로 이동 후 재시도
             proofListRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
@@ -1250,7 +1276,7 @@ export default function ChallengeRoom() {
         <StatusTab
           challenge={challenge}
           members={members}
-          proofs={proofs}
+          proofs={judgeProofs}
           myUserId={myUserId}
           pauses={pauses}
           completerCount={completerCount}
@@ -1262,7 +1288,8 @@ export default function ChallengeRoom() {
       {activeTab === 'archive' && (
         <ArchiveTab
           challenge={challenge}
-          proofs={proofs}
+          proofs={judgeProofs}
+          totalProofs={totalProofs}
           totalCheers={totalCheers}
           totalLogs={totalLogs}
           myUserId={myUserId}

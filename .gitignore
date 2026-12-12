@@ -20,6 +20,9 @@ yarn-error.*
 .idea/
 *.swp
 
+# 비공개 문서 (저장소가 공개라 올리면 안 되는 기록)
+docs/private/
+
 # Claude Code 개인 설정 (settings.json 은 공유)
 **/.claude/settings.local.json
 
