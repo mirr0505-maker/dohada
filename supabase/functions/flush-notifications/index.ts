@@ -6,7 +6,7 @@
 //
 // 4원칙:
 //   1. 묶음 + 지연 — cheer_batch / log_like_batch 은 scheduled_for 가 1시간 미래.
-//      이 시간이 되면 같은 (user_id, kind, proof_id|log_id) 그룹을 한 건으로 합쳐 발송.
+//      이 시간이 되면 같은 (user_id, kind) 그룹을 한 건으로 합쳐 발송 (글이 달라도 한 건).
 //   2. 즉시 — chat / comment / log_comment 은 scheduled_for = now(). 즉시 처리.
 //   3. 조용한 시간 (22-6시, **받는 사람의 기준 시간대** users.timezone/0077) —
 //      그 시간에 fall 한 알림은 그 사람의 아침 6시로 미룬다. 해외 거주자도 현지 밤에만 조용하다.
@@ -202,11 +202,12 @@ async function processBatch(supabase, pending: any[]): Promise<{ processed: numb
     dailyLeft.set(uid, Math.max(0, DAILY_CAP - (sentTodayByUser.get(uid) ?? 0)));
   }
 
-  // 묶음 그룹: (user_id, kind, proof_id|log_id)
+  // 묶음 그룹: (user_id, kind) — 같은 실행에서 나가는 응원(또는 좋아요)은 글이 달라도 푸시 한 건.
+  //   (구버전은 글마다 따로 보내, 인증 3개에 응원을 받으면 똑같은 문구의 푸시가 3개 연달아 왔다 — 2026-12-13)
   const grouped: Record<string, typeof awake[number][]> = {};
   for (const row of awake) {
-    const key = row.kind === 'cheer_batch' || row.kind === 'log_like_batch'
-      ? `${row.user_id}|${row.kind}|${row.proof_id ?? row.log_id ?? ''}`
+    const key = CAPPED_KINDS.has(row.kind)
+      ? `${row.user_id}|${row.kind}`
       : row.id;       // 즉시는 그룹 X (개별 처리)
     if (!grouped[key]) grouped[key] = [];
     grouped[key].push(row);
@@ -418,13 +419,15 @@ function composeMessage(kind: string, rows: any[]): { title: string; body: strin
   if (kind === 'creator_notice') {
     return { title: '📢 개설자 공지', body: rows[0].preview ?? '새로운 공지 메시지가 도착했습니다.' };
   }
+  // 묶음: 인원은 행 수가 아니라 **사람 수** (한 사람이 응원 2종류를 누르면 2행이지만 1명).
+  // "지난 1시간 동안" 은 쓰지 않는다 — 밤에 받은 응원은 아침 6시에 나가므로 사실과 달라진다.
   if (kind === 'cheer_batch') {
-    const n = rows.length;
-    return { title: 'Do : 하다 💛', body: `지난 1시간 동안 동료 ${n}명이 응원해줬어요` };
+    const n = countPeople(rows);
+    return { title: 'Do : 하다 💛', body: `동료 ${n}명이 응원해줬어요` };
   }
   if (kind === 'log_like_batch') {
-    const n = rows.length;
-    return { title: 'Do : 하다 💚', body: `지난 1시간 동안 동료 ${n}명이 기록에 좋아요` };
+    const n = countPeople(rows);
+    return { title: 'Do : 하다 💚', body: `동료 ${n}명이 기록에 좋아요를 눌렀어요` };
   }
   // 즉시
   const head = rows[0];
@@ -437,6 +440,11 @@ function composeMessage(kind: string, rows: any[]): { title: string; body: strin
   if (kind === 'recruit_autoclosed') return { title: '🔒 모집 자동 마감', body: head.preview ?? '도전 기간 절반이 지나 모집이 마감됐어요' };
   if (kind === 'host_promoted')      return { title: '⭐ 유명인이 되었어요', body: head.preview ?? '1,000명이 함께한 하다를 열었어요' };
   return { title: 'Do : 하다', body: head.preview ?? '' };
+}
+
+// 묶음 알림에 참여한 사람 수 — actor_id 가 없는 행(구 데이터)은 각각 한 명으로 센다
+function countPeople(rows: any[]): number {
+  return new Set(rows.map(r => r.actor_id ?? r.id)).size;
 }
 
 // ─── 시간대 계산 (0077) ─────

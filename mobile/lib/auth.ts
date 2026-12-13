@@ -25,6 +25,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as Linking from 'expo-linking';
 import { Platform } from 'react-native';
 import { supabase, isSupabaseConfigured } from './supabase';
+import { unregisterExpoPushToken } from './push';
 
 // 안드로이드에서 로그인 창이 닫힌 뒤 결과 주소를 기다리는 최대 시간
 const LATE_REDIRECT_WAIT_MS = 2000;
@@ -167,6 +168,7 @@ export async function signInWithGoogle() {
 }
 
 export async function signOut() {
+  await unregisterExpoPushToken();   // 세션이 있을 때 먼저 — 로그아웃한 폰에 알림이 계속 오지 않게
   await supabase.auth.signOut();
 }
 

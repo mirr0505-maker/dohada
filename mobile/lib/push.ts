@@ -49,7 +49,10 @@ export function notificationRoute(
   return `/room/${challengeId}?tab=proof&proofId=${target.proofId}${kind === 'comment' ? '&comments=1' : ''}`;
 }
 
-// 디바이스의 Expo Push Token 을 받아 device_tokens 에 upsert
+// 이 기기에 등록해 둔 토큰 — 로그아웃 때 지울 행을 찾는 데 쓴다
+let registeredToken: string | null = null;
+
+// 디바이스의 Expo Push Token 을 받아 device_tokens 에 등록
 export async function registerExpoPushToken(userId: string): Promise<void> {
   if (!isSupabaseConfigured) return;
   if (Platform.OS === 'web') return;       // 웹은 EPN 미지원
@@ -70,18 +73,41 @@ export async function registerExpoPushToken(userId: string): Promise<void> {
     const token = res?.data;
     if (!token) return;
 
-    await supabase.from('device_tokens').upsert(
-      {
-        user_id: userId,
-        expo_token: token,
-        platform: Platform.OS,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'user_id,expo_token' },
-    );
+    registeredToken = token;
+
+    // 🚀 0106: 같은 폰 토큰이 다른 계정에 남아 있으면 지우고 등록한다 (한 폰 = 한 계정).
+    //   안 그러면 계정을 바꿔 쓴 폰에 두 계정의 알림이 모두 와서 같은 알림이 두 번 뜬다.
+    const { error } = await supabase.rpc('register_device_token', {
+      p_token: token,
+      p_platform: Platform.OS,
+    });
+    if (error) {
+      // 0106 미적용 환경 대비 — 기존 방식으로라도 등록해 푸시가 끊기지 않게
+      await supabase.from('device_tokens').upsert(
+        {
+          user_id: userId,
+          expo_token: token,
+          platform: Platform.OS,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,expo_token' },
+      );
+    }
   } catch (e) {
     console.warn('[push] 토큰 등록 실패', e);
   }
+}
+
+// 🚀 로그아웃 직전 호출 — 이 기기의 토큰을 내 계정에서 뗀다 (로그아웃한 폰에 알림이 계속 오지 않게).
+//   세션이 살아 있을 때 불러야 한다(본인 행만 지울 수 있는 RLS). 실패해도 로그아웃은 막지 않는다.
+export async function unregisterExpoPushToken(): Promise<void> {
+  if (!isSupabaseConfigured || !registeredToken) return;
+  try {
+    await supabase.from('device_tokens').delete().eq('expo_token', registeredToken);
+  } catch (e) {
+    console.warn('[push] 토큰 해제 실패', e);
+  }
+  registeredToken = null;
 }
 
 // notification_prefs row 가 없으면 default(true) 로 생성
