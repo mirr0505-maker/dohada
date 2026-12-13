@@ -377,6 +377,15 @@
 - ⚠️ **결제 EF·preview OTA 는 `feat/toss-sandbox`(master 병합 후)에서** — master 에서 내면 토스 샌드박스 연결이 빠진다(12-12 실제 발생·복구)
 - ⏸️ **보류 — 실사용자 급증 시 꺼낼 것**: 4단계(방 응원·댓글 실시간 구독 정리) · 8-a(RLS 헬퍼 행당 ≈25µs — 방 피드 cheers 임베드를 요약 RPC 로). 착수 조건 = 하루 활성 500명+ · 활성 100명+ 방 · Realtime 요금제 50%+ · 방 피드 1초+ 체감 중 하나
 
+### 신규 코드 위치 (v2.44 — 알림 점검: 푸시 토큰 한 폰 한 계정(0106) + 응원·좋아요 묶음 한 건, 2026-12-13)
+**"알림이 중복으로 온다 · 한참 뒤에 온다 · 아침 6시에 3개" 점검 결과.** 발송 파이프라인 자체는 정상(cron 24시간 1,440회 성공 · 즉시 알림 0~1분 · 밀린 알림 0). 원인은 아래 둘. 검증 tsc 0 · npm test 209/209 · 운영 반영 완료(0106 + `flush-notifications` EF + OTA preview·production).
+- **토큰 중복 (버그)**: `device_tokens` 가 (user_id, expo_token) 유니크라 한 폰의 토큰이 여러 계정에 남을 수 있었고, **로그아웃 때 지우는 코드가 없었다.** 같은 폰에서 개인↔조직 계정을 오가면 두 계정 앞 알림이 모두 그 폰으로 가서, 두 계정이 같은 방에 있으면 같은 알림이 2개 + 내가 올린 글의 알림이 내 폰에 왔다(폰을 넘겨받은 사람에게 이전 계정 알림이 보이는 문제이기도 함).
+  - DB [`0106_device_token_single_owner.sql`](supabase/migrations/0106_device_token_single_owner.sql): `register_device_token(p_token, p_platform)` SECURITY DEFINER — 대상 계정은 `auth.uid()` 에서만 도출, 같은 토큰의 **다른 계정 행을 지우고** 등록(남의 행 삭제라 RLS 로는 불가) + 기존 겹친 토큰 정리(최근에 쓴 계정만 남김)
+  - 클라 [`push.ts`](mobile/lib/push.ts): `registerExpoPushToken` 이 RPC 로 등록(RPC 실패 시 기존 upsert 폴백 — 푸시가 끊기지 않게) + `unregisterExpoPushToken`(로그아웃 직전, 본인 행 삭제는 0009 `tokens_self_delete`). [`auth.ts`](mobile/lib/auth.ts) `signOut` 이 **세션이 살아 있을 때 먼저** 호출
+- **묶음 방식 (규칙이 어색)**: [`flush-notifications`](supabase/functions/flush-notifications/index.ts) 묶음 키를 (받는 사람, 종류, 글) → **(받는 사람, 종류)** 로. 인증 3개에 응원을 받으면 똑같은 문구의 푸시가 3개 연달아 오던 것이 1건이 된다. 인원은 행 수가 아니라 **사람 수**(`countPeople` — 한 사람이 응원 2종류를 눌러도 1명). 문구에서 **"지난 1시간 동안" 제거**(밤에 받은 응원은 아침 6시에 나가 사실과 달라짐) → "동료 N명이 응원해줬어요" / "동료 N명이 기록에 좋아요를 눌렀어요". 1시간 묶음·조용시간 규칙은 그대로. ⚠️ 배포는 `--no-verify-jwt`
+- **알아둘 점**: ① 하루 상한 집계 `count_capped_sent`(0099)는 여전히 글 단위로 센다 — 합쳐진 1건이 여러 건으로 계산돼 상한(20)이 조금 일찍 찰 수 있으나 실사용 범위 밖이라 유지 ② 합쳐진 푸시의 딥링크 대상은 묶음의 첫 글 ③ "한참 뒤에 온다" = 응원·좋아요 1시간 묶음 규칙(약 61분)이라 정상
+- **점검 SQL** (재발 시): 겹친 토큰 `select expo_token from device_tokens group by expo_token having count(distinct user_id) > 1;`(0행이 정상) · 발송 지연 `notification_queue` 의 `created_at`·`scheduled_for`·`sent_at` 비교 · cron 응답 `select status_code, content from net._http_response order by created desc limit 5;`
+
 ### 분류별 SNS 톤 + 홈 SNS-first (v2.3 + v2.5 정체성)
 4가지 챌린지 종류 (`solo` / `cheered` / `closed` / `open`) = 4가지 다른 SNS 경험. 카피·UI·알림·박제·인연이 분류 키워드 하나로 매핑. 변경 시 4가지 모두 일관성 검토.
 - 인증 완료 Alert / 카톡 초대 / 생성 후 Alert / 챌린지방 헤더 부제 / FAB 라벨 — 모두 분류별 분기 완료
