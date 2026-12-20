@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View, Text, TextInput, StyleSheet, ScrollView, Pressable,
-  KeyboardAvoidingView, Platform, Alert, ActivityIndicator, Image, Linking,
+  KeyboardAvoidingView, Platform, Alert, ActivityIndicator, Image, Linking, Switch,
 } from 'react-native';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
@@ -20,6 +20,7 @@ import { colors, fontFamily, fontSize, fontWeight, radius } from '@/lib/tokens';
 import { useSession } from '@/lib/session';
 import {
   createChallenge, fetchCategoryTree, referenceChallenge,
+  fetchMyHomeRegion, saveMyHomeRegion, setChallengeLight,
   type CreateChallengeFrequency, type CreateChallengeProofType,
   type DbCategory, type DbSubcategory,
 } from '@/lib/db';
@@ -34,6 +35,9 @@ import { targetProofCount, PAUSE_CREDIT_RATIO } from '@/lib/stats';
 import type { ChallengeKind } from '@/lib/types';
 import { OrgModePicker } from '@/components/org/OrgModePicker';   // 🚀 0087: 조직 모드 방 타입
 import { setJoinCode, JOIN_CODE_PATTERN } from '@/lib/org';         // 🚀 0089: 구성원 전용 참여 코드
+import { RegionPickerSheet } from '@/components/plaza/RegionPickerSheet';   // 🚀 0107: 내 동네 고르기
+import { regionLabel } from '@/lib/regions';
+import { reportError } from '@/lib/sentry';
 
 const TOTAL_STEPS = 5;
 
@@ -141,6 +145,35 @@ export default function CreateChallenge() {
   // 🚀 0078: 성공 기준(%) — 기본 100. 개설 후에는 바꿀 수 없다 (서버가 컬럼 수정을 막는다)
   const [successThreshold, setSuccessThreshold] = useState<number>(100);
   // bet 은 'none' 고정.
+  // 🚀 0107: 내 동네에 불빛 켜기 (기본 꺼짐) — 생성 직후 setChallengeLight 로 켠다. 내 동네가 없으면 먼저 고른다
+  const [lightOn, setLightOn] = useState(false);
+  const [myRegionCode, setMyRegionCode] = useState<string | null>(null);
+  const [regionPickerVisible, setRegionPickerVisible] = useState(false);
+  const myUserId = session?.user?.id;
+  useEffect(() => {
+    if (!myUserId) return;   // 세션 복원 뒤 다시 돈다
+    fetchMyHomeRegion(myUserId).then(setMyRegionCode).catch(() => { /* 0107 미적용 등 — 없음으로 둔다 */ });
+  }, [myUserId]);
+
+  const onToggleLight = (next: boolean) => {
+    haptic.tap();
+    if (!next) { setLightOn(false); return; }
+    if (myRegionCode) { setLightOn(true); return; }
+    setRegionPickerVisible(true);   // 내 동네부터 고른다 — 고르지 않고 닫으면 꺼진 채
+  };
+
+  const onPickRegion = async (regionCode: string) => {
+    setRegionPickerVisible(false);
+    if (!myUserId) return;
+    try {
+      await saveMyHomeRegion(myUserId, regionCode);
+      setMyRegionCode(regionCode);
+      setLightOn(true);
+    } catch (e) {
+      reportError(e, { where: 'create/saveMyHomeRegion' });
+      Alert.alert('내 동네를 저장하지 못했어요', '잠시 후 다시 시도해주세요.');
+    }
+  };
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -256,6 +289,10 @@ export default function CreateChallenge() {
       if (typeof refParam === 'string' && refParam) {
         try { await referenceChallenge(refParam); } catch { /* 참조수는 부가 표시 — 무시 */ }
       }
+      // 🚀 0107: 내 동네에 불빛 켜기 — 실패해도 생성 흐름은 막지 않는다 (방 현황에서 다시 켤 수 있다)
+      if (lightOn) {
+        try { await setChallengeLight(challenge.id, true); } catch (e) { reportError(e, { where: 'create/setChallengeLight' }); }
+      }
       haptic.success();
       // 응원자를 초대해야 의미 있는 방 = closed (함께 도전) + cheered (응원받기)
       const needsInvitation = kind === 'closed' || kind === 'cheered';
@@ -268,7 +305,7 @@ export default function CreateChallenge() {
     } finally {
       setSubmitting(false);
     }
-  }, [session, title, kind, durationDays, categoryId, subcategoryId, frequency, goalType, targetCount, successThreshold, proofType, startDate, description, introImageUri, needsJoinCode, joinCode]);
+  }, [session, title, kind, durationDays, categoryId, subcategoryId, frequency, goalType, targetCount, successThreshold, proofType, startDate, description, introImageUri, needsJoinCode, joinCode, lightOn]);
 
   const stepMeta = STEP_META[step];
 
@@ -420,6 +457,43 @@ export default function CreateChallenge() {
                   응원 한잔으로 서로의 하다를 응원할 수 있어요.
                 </Text>
               )}
+              {/* 🚀 0107: 내 동네에 불빛 켜기 (기본 꺼짐) — 지도엔 제목·시군구만, 만든 사람은 안 보인다 */}
+              <View style={styles.lightRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.lightLabel}>내 동네에 불빛 켜기</Text>
+                  <Text style={styles.lightDesc}>
+                    하다 제목과 내 동네(시군구)가 지도에 익명으로 보여요. 누가 만들었는지는 보이지 않아요.
+                  </Text>
+                </View>
+                <Switch
+                  value={lightOn}
+                  onValueChange={onToggleLight}
+                  disabled={submitting}
+                  trackColor={{ false: colors.line, true: colors.brand }}
+                  thumbColor={colors.surface}
+                  accessibilityRole="switch"
+                  accessibilityLabel="내 동네에 불빛 켜기"
+                />
+              </View>
+              {lightOn && myRegionCode ? (
+                <View style={styles.lightRegionRow}>
+                  <Text style={styles.lightRegionText}>{regionLabel(myRegionCode)}</Text>
+                  <Pressable
+                    onPress={() => { haptic.tap(); setRegionPickerVisible(true); }}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="내 동네 바꾸기"
+                  >
+                    <Text style={styles.lightChangeText}>바꾸기</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              <RegionPickerSheet
+                visible={regionPickerVisible}
+                initialRegionCode={myRegionCode}
+                onPick={onPickRegion}
+                onClose={() => setRegionPickerVisible(false)}
+              />
             </View>
           )}
         </ScrollView>
@@ -1511,6 +1585,18 @@ const styles = StyleSheet.create({
     marginTop: 16,
     lineHeight: 18,
   },
+
+  // 🚀 0107: 내 동네에 불빛 켜기 줄 — 설정 화면 알림 토글 행과 같은 결
+  lightRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    marginTop: 8, paddingVertical: 14, paddingHorizontal: 16,
+    borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface,
+  },
+  lightLabel: { fontSize: fontSize.md, color: colors.ink, fontFamily: fontFamily.medium, fontWeight: fontWeight.medium },
+  lightDesc: { fontSize: fontSize.xs, color: colors.faint, fontFamily: fontFamily.regular, marginTop: 2, lineHeight: 16 },
+  lightRegionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },
+  lightRegionText: { fontSize: fontSize.sm, color: colors.sub, fontFamily: fontFamily.medium, fontWeight: fontWeight.medium },
+  lightChangeText: { fontSize: fontSize.sm, color: colors.brandInk, fontFamily: fontFamily.bold, fontWeight: fontWeight.bold },
 
   // 하단
   bottomBar: {

@@ -9,7 +9,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ArrowLeft, Pencil, Camera, Plus, Archive, Flag, Coffee, Check, Wrench, Clock } from 'lucide-react-native';
+import { ArrowLeft, Pencil, Camera, Plus, Archive, Flag, Coffee, Check, Wrench, Clock, MapPin } from 'lucide-react-native';
 import { Screen } from '@/components/Screen';
 import { ListRow } from '@/components/ListRow';
 import { CategoryIcon } from '@/components/CategoryIcon';
@@ -22,6 +22,7 @@ import {
   fetchMyInterests, addInterest, removeInterest, fetchCategoryTree,
   fetchMyFootprints, fetchIsAdmin,
   fetchMyTimezone, updateMyTimezone,
+  fetchMyHomeRegion, saveMyHomeRegion,
   type MyInterest, type DbCategory, type MyFootprints,
 } from '@/lib/db';
 import { HostMark, HostAvatarRing } from '@/components/HostMark';
@@ -30,6 +31,8 @@ import {
 } from '@/lib/timezone';
 import { uploadProofImage } from '@/lib/upload';
 import { isGiftPilotEmail } from '@/lib/payments';
+import { RegionPickerSheet } from '@/components/plaza/RegionPickerSheet';   // 🚀 0107: 내 동네 고르기
+import { regionLabel } from '@/lib/regions';
 
 export default function ProfileScreen() {
   const session = useSession();
@@ -48,6 +51,21 @@ export default function ProfileScreen() {
   const [timezone, setTimezone] = useState<string>(DEFAULT_TIMEZONE);   // 🚀 0077 하루 기준선
   const [editingTz, setEditingTz] = useState(false);
   const deviceTz = getDeviceTimezone();
+  const [myRegionCode, setMyRegionCode] = useState<string | null>(null);   // 🚀 0107 내 동네 (시군구 5자리)
+  const [editingRegion, setEditingRegion] = useState(false);
+
+  // 🚀 내 동네 고르기 → 저장 → 화면 반영 (실패하면 알리고 그대로)
+  const onPickRegion = useCallback(async (regionCode: string) => {
+    setEditingRegion(false);
+    if (!myUserId) return;
+    try {
+      await saveMyHomeRegion(myUserId, regionCode);
+      setMyRegionCode(regionCode);
+      haptic.success();
+    } catch (e: any) {
+      Alert.alert('내 동네를 저장하지 못했어요', e?.message ?? String(e));
+    }
+  }, [myUserId]);
 
   // 🚀 광장 '관심 정하기' 진입 — ?interests=1 이면 관심 편집 모달을 바로 연다
   // (파라미터가 남아 있어도 모달을 닫은 뒤 다시 열리지 않게 ref 로 1회만)
@@ -71,6 +89,7 @@ export default function ProfileScreen() {
     fetchMyFootprints(myUserId).then(setFootprints).catch(() => {});
     fetchIsAdmin().then(setIsAdmin).catch(() => setIsAdmin(false));
     fetchMyTimezone(myUserId).then(setTimezone).catch(() => {});
+    fetchMyHomeRegion(myUserId).then(setMyRegionCode).catch(() => {});   // 🚀 0107 미적용이면 '아직 고르지 않았어요'
     // 끝낸 하다 개수는 fetchMyFootprints 가 함께 준다(finished) — 목록을 또 부르지 않는다.
     // 완주(성공) 수와는 다른 축: finished = 종료일이 지난 하다, completed = 임계 달성.
   }, [myUserId]);
@@ -244,6 +263,19 @@ export default function ProfileScreen() {
           <Text style={styles.note}>인증·연속·완주를 이 시간대의 하루로 세요. 하루에 한 번 바꿀 수 있어요.</Text>
         </View>
 
+        {/* 🚀 내 동네 (0107) — 불빛 지도에서 내 동네 불빛부터 보여주고, 하다에 불빛을 켤 때 쓰는 시군구 */}
+        <View style={styles.section}>
+          <Text style={styles.label}>내 동네</Text>
+          <View style={styles.setgroup}>
+            <ListRow
+              icon={MapPin}
+              label={regionLabel(myRegionCode) || '아직 고르지 않았어요'}
+              onPress={() => { haptic.tap(); setEditingRegion(true); }}
+            />
+          </View>
+          <Text style={styles.note}>나만 볼 수 있어요. 바꿔도 이미 켠 불빛은 그 자리에 남아요.</Text>
+        </View>
+
         {/* 🚀 운영자 콘솔 진입점 — is_admin 일 때만. 권한 강제는 서버(RPC), 여기선 노출 게이트만 */}
         {isAdmin && (
           <View style={styles.section}>
@@ -282,6 +314,13 @@ export default function ProfileScreen() {
         interests={interests}
         onClose={() => setEditingInterests(false)}
         onChanged={(next) => setInterests(next)}
+      />
+
+      <RegionPickerSheet
+        visible={editingRegion}
+        initialRegionCode={myRegionCode}
+        onPick={onPickRegion}
+        onClose={() => setEditingRegion(false)}
       />
     </Screen>
   );

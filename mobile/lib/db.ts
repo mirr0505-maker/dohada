@@ -10,7 +10,7 @@ import { reportError } from './sentry';
 import type {
   ChallengeWithCount, ChallengeKind, ChallengeGoalType, ChallengeMemberRole, ChallengeFrequency, MemberWithToday, ProofWithRelations, DbChallenge,
   CommentWithAuthor, CheerType,
-  OpenChallengeCard, ChallengeVoteType, ChallengeVoteCounts, BrowseChallengeCard,
+  OpenChallengeCard, ChallengeVoteType, ChallengeVoteCounts, BrowseChallengeCard, BrowseLightGroup,
   DbCompletionStory, CompletionStoryCard, StoryVisibility,
 } from './types';
 
@@ -404,8 +404,11 @@ export async function toggleChallengeVote(args: {
 // 🚀 하다 구경 (익명 발상 라이브러리, 0050) — 전체 유형 익명 목록.
 //   browse_challenges RPC 가 신원 컬럼(creator_id·user_id)을 안 내려주므로 여기서도 신원을 다루지 않는다.
 //   정렬은 RPC 가 최신순 고정 (참조수·평가수 desc 줄세우기 금지).
-export async function fetchBrowseChallenges(limit = 60): Promise<BrowseChallengeCard[]> {
-  const { data, error } = await supabase.rpc('browse_challenges', { p_limit: limit });
+//   🚀 0107: regionPrefix = 행정구역 코드 접두(시도 2자리/시군구 5자리) — 그 동네에 불빛 켠 하다만. 없으면 전체.
+export async function fetchBrowseChallenges(limit = 60, regionPrefix?: string | null): Promise<BrowseChallengeCard[]> {
+  // 지역이 없을 땐 인자를 아예 빼고 보낸다 — 0107 적용 전 서버(구 시그니처)에서도 전체 목록이 깨지지 않게
+  const rpcArgs = regionPrefix ? { p_limit: limit, p_region_prefix: regionPrefix } : { p_limit: limit };
+  const { data, error } = await supabase.rpc('browse_challenges', rpcArgs);
   if (error) throw error;
 
   return (data ?? []).map((r: any) => {
@@ -434,8 +437,55 @@ export async function fetchBrowseChallenges(limit = 60): Promise<BrowseChallenge
       created_at: r.created_at,
       votes_by_type: votesByType,
       my_votes: (r.my_votes ?? []) as ChallengeVoteType[],
+      region_code: r.region_code ?? null,
     };
   });
+}
+
+// 🚀 불빛 지도 (0107) — 진행 중이고 불빛 켠 하다를 (동네·종류·크기)별 개수로. 인원 수는 내려오지 않는다.
+export async function fetchBrowseLights(): Promise<BrowseLightGroup[]> {
+  const { data, error } = await supabase.rpc('browse_lights');
+  if (error) throw error;
+  return (data ?? []).map((r: any) => ({
+    regionCode: r.region_code,
+    kind: r.kind as ChallengeKind,
+    sizeStep: Number(r.size_step) as BrowseLightGroup['sizeStep'],
+    count: Number(r.light_count) || 0,
+  }));
+}
+
+// 🚀 내 동네 (0107) — 본인만 읽고 쓰는 시군구 코드 1개. 없으면 null.
+export async function fetchMyHomeRegion(userId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('user_home_regions')
+    .select('region_code')
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.region_code ?? null;
+}
+
+export async function saveMyHomeRegion(userId: string, regionCode: string): Promise<void> {
+  const { error } = await supabase
+    .from('user_home_regions')
+    .upsert(
+      { user_id: userId, region_code: regionCode, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id' },
+    );
+  if (error) throw error;
+}
+
+// 🚀 개설자 전용 토글 (0107) — challenges 직접 UPDATE 권한이 없어(0070) RPC 경유.
+//   켜면 지금 내 동네 코드가 하다에 복사돼 돌아온다(내 동네가 없으면 'no home region' 오류). 끄면 null.
+export async function setChallengeLight(challengeId: string, on: boolean): Promise<string | null> {
+  const { data, error } = await supabase.rpc('set_challenge_light', { p_challenge_id: challengeId, p_on: on });
+  if (error) throw error;
+  return (data as string | null) ?? null;
+}
+
+export async function setChallengeBrowseVisible(challengeId: string, visible: boolean): Promise<void> {
+  const { error } = await supabase.rpc('set_challenge_browse_visible', { p_challenge_id: challengeId, p_visible: visible });
+  if (error) throw error;
 }
 
 // 🚀 따라하기 — 원본 하다를 1회 참조했음을 기록 (멱등, 1인1회). 따라한 새 하다가 '생성 완료'된 직후 호출.

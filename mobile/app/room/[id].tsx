@@ -1283,6 +1283,7 @@ export default function ChallengeRoom() {
           betSlot={betSlot}
           pledgeSlot={pledgeSlot}
           onRecruitLock={onRecruitLock}
+          onBrowseSettingsChanged={load}
         />
       )}
       {activeTab === 'archive' && (
