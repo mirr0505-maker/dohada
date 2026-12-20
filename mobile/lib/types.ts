@@ -56,6 +56,8 @@ export type DbChallenge = {
   host_label?: string | null;         // 🚀 0058: 표시용 주최자명 (figure/org 일 때, 예 '유재석'·'환경부')
   sponsor_amount_per_completer?: number | null;  // 🚀 0075: 완주 매칭 기부 — 완주자 1명당 금액(원). null=약정 없음
   sponsor_beneficiary?: string | null;           // 🚀 0075: 기부처 표시명 (예 '유니세프')
+  browse_visible?: boolean;           // 🚀 0050: 하다 구경 노출 (기본 true). 개설자 토글은 set_challenge_browse_visible RPC(0107)
+  region_code?: string | null;        // 🚀 0107: 불빛 켠 동네 코드(시군구 5자리 스냅샷). null=불빛 꺼짐
   gave_up_at: string | null; // 🚀 개설자가 챌린지 포기한 시각 (비활성화 판단용)
 };
 
@@ -168,6 +170,15 @@ export type BrowseChallengeCard = {
   created_at: string;
   votes_by_type: ChallengeVoteCounts;
   my_votes: ChallengeVoteType[];
+  region_code: string | null;         // 🚀 0107: 불빛 켠 동네 코드 (꺼져 있으면 null)
+};
+
+// 🚀 불빛 지도 (0107) — browse_lights RPC 반환. (동네·종류·불빛 크기)별 하다 개수. 인원 수는 없음.
+export type BrowseLightGroup = {
+  regionCode: string;
+  kind: ChallengeKind;
+  sizeStep: 1 | 2 | 3 | 4 | 5;   // 함께하는 사람 수 단계 (1~9 / 10~99 / 100~999 / 1000~4999 / 5000+)
+  count: number;
 };
 
 // ─── v2.5: 해냈어요 (완주 이야기) ─────────────────────

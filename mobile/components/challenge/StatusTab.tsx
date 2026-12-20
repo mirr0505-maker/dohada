@@ -7,6 +7,7 @@ import { colors, fontFamily, fontSize, fontWeight, radius, shadow } from '@/lib/
 import { computeStreak, goalStatus, memberPassedDays, isRecruiting, recruitCloseAtMs } from '@/lib/stats';
 import type { MemberPause, ProofLike } from '@/lib/stats';   // 🚀 0078: 잠시 멈춤 구간 (멤버별) · 0098: 판정용 인증 모양
 import { RosterSection } from './RosterSection';   // 🚀 §10.4: 주최자 성공·완주 명단
+import { BrowseSettingsCard } from './BrowseSettingsCard';   // 🚀 0107: 하다 구경·불빛 설정
 import { displayTitle, formatWon } from '@/lib/format';
 import { HostBadge } from '@/components/HostBadge';
 import { HostMark, HostAvatarRing } from '@/components/HostMark';
@@ -40,9 +41,10 @@ type Props = {
   betSlot?: React.ReactNode;   // 🎯 나와의 내기 카드 (도전자 본인에게만, 부모가 구성) — 없으면 미노출
   pledgeSlot?: React.ReactNode;   // 💛 다짐 카드 (무현금 사회적 스테이크, 멤버 본인 — 부모가 구성)
   onRecruitLock?: (locked: boolean) => void;   // 🚀 0043: 개설자 모집 잠금/해제 (누구나 방 전용)
+  onBrowseSettingsChanged?: () => void;   // 🚀 0107: 하다 구경·불빛 설정을 바꾼 뒤 방 데이터 새로고침
 };
 
-export function StatusTab({ challenge, members, proofs, myUserId, pauses = [], completerCount = 0, betSlot, pledgeSlot, onRecruitLock }: Props) {
+export function StatusTab({ challenge, members, proofs, myUserId, pauses = [], completerCount = 0, betSlot, pledgeSlot, onRecruitLock, onBrowseSettingsChanged }: Props) {
 
   // 🚀 0043: 누구나 방 모집 상태 — 모집 중 / 수동 잠금 / 기간 50% 자동 마감.
   // "모집 마감" 은 신규 합류만 막음(종료 아님). 잠금 토글은 개설자 본인만, 다시 열기는 50% 경과 전까지만.
@@ -215,6 +217,8 @@ export function StatusTab({ challenge, members, proofs, myUserId, pauses = [], c
             )}
           </View>
         )}
+        {/* 🚀 0107: 하다 구경·불빛 설정 (개설자 전용, 포기 전 — 조건은 카드 안에서) */}
+        <BrowseSettingsCard challenge={challenge} myUserId={myUserId} onChanged={onBrowseSettingsChanged} />
         </>
       }
       renderItem={({ item }) => (

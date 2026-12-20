@@ -18,13 +18,15 @@ import { HostBadge } from '@/components/HostBadge';
 import { OpenJoinPreviewSheet } from '@/components/home/OpenJoinPreviewSheet';
 import { ChallengeCardSkeleton } from '@/components/Skeleton';
 import { ErrorState } from '@/components/ErrorState';
+import { LightMapSection } from '@/components/plaza/LightMapSection';
 import { colors, fontFamily, fontSize, fontWeight, radius, textStyle, shadow } from '@/lib/tokens';
 import { categorySlugByName } from '@/lib/icons';
 import { useSession } from '@/lib/session';
 import {
   fetchBrowseChallenges, toggleChallengeVote, fetchMyInterests,
-  fetchOpenChallenges, fetchStageChallenges,
+  fetchOpenChallenges, fetchStageChallenges, fetchBrowseLights, fetchMyHomeRegion,
 } from '@/lib/db';
+import { findSido, regionLabel } from '@/lib/regions';
 import { joinChallenge } from '@/lib/invite';
 import { joinMemberOnly, joinMemberOnlyMessage } from '@/lib/org';   // 🚀 0089: 구성원 전용 무대
 import { isRecruiting } from '@/lib/stats';   // 🚀 무대 카드의 모집 마감 표시
@@ -32,7 +34,7 @@ import { SUPPORT_EMAIL } from '@/lib/support';
 import { formatCheerCount, displayTitle } from '@/lib/format';
 import { reportError } from '@/lib/sentry';
 import { haptic } from '@/lib/haptics';
-import type { BrowseChallengeCard, ChallengeVoteType, OpenChallengeCard } from '@/lib/types';
+import type { BrowseChallengeCard, BrowseLightGroup, ChallengeKind, ChallengeVoteType, OpenChallengeCard } from '@/lib/types';
 
 // 4가지 평가 — 이모지 예외 4종 (수칙 #8: 각 의미 독립 보존)
 const VOTE_OPTIONS: { type: ChallengeVoteType; emoji: string; label: string }[] = [
@@ -88,6 +90,14 @@ export default function DiscoverScreen() {
   const [orgVisibleCount, setOrgVisibleCount] = useState(BROWSE_INITIAL_COUNT);
   // 사용자가 칩을 직접 만졌는지 — 만진 뒤로는 '내 관심' 기본값을 다시 씌우지 않는다
   const filterTouched = useRef(false);
+  // 🚀 불빛 지도 (0107) — 지도 불빛 · 내 동네(undefined = 아직 모름) · 고른 시도(null = 전국) · 숨긴 분류
+  const [lights, setLights] = useState<BrowseLightGroup[]>([]);
+  const [myRegionCode, setMyRegionCode] = useState<string | null | undefined>(undefined);
+  const [selectedSidoCode, setSelectedSidoCode] = useState<string | null>(null);
+  const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<ChallengeKind>>(new Set());
+  // 구경 목록 요청 번호 — 지역을 빠르게 바꿀 때 늦게 온 옛 지역 응답이 새 목록을 덮지 않게
+  const browseRequestSeq = useRef(0);
+  const selectedSidoRef = useRef<string | null>(null);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -96,12 +106,14 @@ export default function DiscoverScreen() {
   }, [items]);
 
   const filteredItems = useMemo(() => {
+    // 지도에서 숨긴 분류(나홀로·응원받기…)는 목록에서도 뺀다
+    const kindItems = hiddenKinds.size > 0 ? items.filter(c => !hiddenKinds.has(c.kind)) : items;
     // '내 관심' = 내가 등록한 관심 대분류에 속한 하다만
     if (categoryFilter === INTEREST_FILTER_KEY) {
-      return items.filter(c => c.category_id != null && myInterestIds.has(c.category_id));
+      return kindItems.filter(c => c.category_id != null && myInterestIds.has(c.category_id));
     }
-    return categoryFilter ? items.filter(c => c.category?.name === categoryFilter) : items;
-  }, [items, categoryFilter, myInterestIds]);
+    return categoryFilter ? kindItems.filter(c => c.category?.name === categoryFilter) : kindItems;
+  }, [items, categoryFilter, myInterestIds, hiddenKinds]);
 
   // 지금 화면에 그릴 만큼만 잘라낸다 (전체 개수는 '더 보기' 판단에 filteredItems 로 유지)
   const visibleItems = useMemo(
@@ -137,13 +149,22 @@ export default function DiscoverScreen() {
       setError(null);
       // 세 섹션 + 내 관심 대분류를 병렬 로드 ('내 관심' 칩 필터용)
       // 무대·누구나 조회가 실패해도 하다 구경 목록은 막지 않는다 (개별 빈 배열 폴백)
-      const [data, interests, stage, open] = await Promise.all([
-        fetchBrowseChallenges(),
+      // 🚀 불빛 지도·내 동네도 같이 — 실패해도(0107 미적용 등) 빈 값으로 두고 구경 목록은 그대로 띄운다.
+      //   구경 목록은 지금 고른 지역 기준(null = 전국 전체)으로 받는다.
+      const requestSeq = ++browseRequestSeq.current;
+      const [data, interests, stage, open, lightGroups, homeRegion] = await Promise.all([
+        fetchBrowseChallenges(undefined, selectedSidoRef.current),
         myUserId ? fetchMyInterests(myUserId).catch(() => []) : Promise.resolve([]),
         fetchStageChallenges().catch(() => []),
         fetchOpenChallenges(myUserId).catch(() => []),
+        fetchBrowseLights().catch(() => [] as BrowseLightGroup[]),
+        // 내 동네 조회 실패는 '아직 모름'(undefined) — 없다고(null) 단정하면 안내 카드가 잘못 뜬다
+        myUserId ? fetchMyHomeRegion(myUserId).catch(() => undefined) : Promise.resolve(undefined),
       ]);
-      setItems(data);
+      if (requestSeq === browseRequestSeq.current) setItems(data);
+      setLights(lightGroups);
+      // 세션 복원 전 load(myUserId 없음)는 내 동네를 덮어쓰지 않는다 — 나중 load 에서 도착
+      if (myUserId) setMyRegionCode(homeRegion);
       const interestIds = new Set(interests.map(i => i.category_id));
       setMyInterestIds(interestIds);
       // 🚀 기본 필터 = '내 관심' (등록한 관심이 있을 때만).
@@ -166,6 +187,33 @@ export default function DiscoverScreen() {
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
   const onRefresh = useCallback(() => { setRefreshing(true); load(); }, [load]);
+
+  // 🚀 지도에서 시도 선택 — 구경 목록을 그 지역에 불빛 켠 하다로 다시 받는다 (null = 전국 전체 목록)
+  const onSelectSido = useCallback(async (sidoCode: string | null) => {
+    selectedSidoRef.current = sidoCode;
+    setSelectedSidoCode(sidoCode);
+    setVisibleCount(BROWSE_INITIAL_COUNT);
+    const requestSeq = ++browseRequestSeq.current;
+    try {
+      const data = await fetchBrowseChallenges(undefined, sidoCode);
+      if (requestSeq === browseRequestSeq.current) setItems(data);
+    } catch (e) {
+      reportError(e, { where: 'discover/fetchBrowseChallenges(region)' });
+    }
+  }, []);
+
+  // 🚀 4분류 칩 — 지도 불빛과 구경 목록을 함께 거른다
+  const onToggleKind = useCallback((kind: ChallengeKind) => {
+    haptic.tap();
+    setHiddenKinds(prev => {
+      const next = new Set(prev);
+      if (next.has(kind)) next.delete(kind); else next.add(kind);
+      return next;
+    });
+    setVisibleCount(BROWSE_INITIAL_COUNT);
+  }, []);
+
+  const selectedSidoName = findSido(selectedSidoCode)?.name ?? null;
 
   // 무대·누구나 카드 탭 — 바로 합류시키지 않고 안내문 미리보기 시트를 연다 (홈과 동일 동선)
   const openPreview = useCallback((c: OpenChallengeCard) => { haptic.tap(); setPreviewCard(c); }, []);
@@ -386,6 +434,18 @@ export default function DiscoverScreen() {
               {/* ③ 🔭 하다 구경 — 익명 발상 라이브러리 (기존 목록·칩·4평가·따라하기 유지) */}
               <Text style={[styles.sectionLabel, styles.sectionGap]}>하다 구경</Text>
 
+              {/* 🚀 불빛 지도 → 4분류 칩 → (내 동네 미설정 시) 안내 카드 */}
+              <LightMapSection
+                lights={lights}
+                hiddenKinds={hiddenKinds}
+                onToggleKind={onToggleKind}
+                selectedSidoCode={selectedSidoCode}
+                onSelectSido={onSelectSido}
+                myUserId={myUserId}
+                myRegionCode={myRegionCode}
+                onMyRegionSaved={setMyRegionCode}
+              />
+
               {/* 안내 — 탐색이 아니라 '참조' 톤 */}
               <View style={styles.curationInfo}>
                 <Telescope size={18} color={colors.brandInk} strokeWidth={1.8} />
@@ -407,6 +467,9 @@ export default function DiscoverScreen() {
                   </Pressable>
                 </View>
               )}
+
+              {/* 🚀 지역을 골랐을 때만 목록 소제목 (전국이면 기존 그대로 없음) */}
+              {selectedSidoName && <Text style={styles.stageSubLabel}>{selectedSidoName}의 하다</Text>}
 
               {/* 카테고리 필터 칩 — 전체 / 내 관심 / 목록에 있는 분류만 */}
               {(categories.length > 1 || (myInterestIds.size > 0 && items.length > 0)) && (
@@ -463,6 +526,21 @@ export default function DiscoverScreen() {
             ) : null
           }
           ListEmptyComponent={
+            // 🚀 고른 지역에 하다가 하나도 없으면 첫 불빛을 권한다
+            selectedSidoName && items.length === 0 ? (
+              <View style={styles.empty}>
+                <Telescope size={48} color={colors.faint} strokeWidth={1.5} />
+                <Text style={styles.emptyText}>이 지역의 첫 불빛을 켜보세요</Text>
+                <Pressable
+                  style={styles.moreBtn}
+                  onPress={() => { haptic.tap(); router.push('/create'); }}
+                  accessibilityRole="button"
+                  accessibilityLabel="하다 시작하기"
+                >
+                  <Text style={styles.moreBtnText}>하다 시작하기</Text>
+                </Pressable>
+              </View>
+            ) : (
             <View style={styles.empty}>
               <Telescope size={48} color={colors.faint} strokeWidth={1.5} />
               <Text style={styles.emptyText}>
@@ -479,6 +557,7 @@ export default function DiscoverScreen() {
                 </Pressable>
               )}
             </View>
+            )
           }
         />
       )}
@@ -612,7 +691,10 @@ function BrowseCard({
       ) : null}
 
       {/* 정형화된 기간 · 인증방식 */}
-      <Text style={styles.metaText}>{periodText(challenge)} · {methodText(challenge)}</Text>
+      <Text style={styles.metaText}>
+        {periodText(challenge)} · {methodText(challenge)}
+        {regionLabel(challenge.region_code) ? ` · ${regionLabel(challenge.region_code)}` : ''}
+      </Text>
 
       {/* 안내문 이미지 (개설자 opt-out 시 RPC 가 null → 표시 안 함) */}
       {challenge.intro_image_url && (
