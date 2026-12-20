@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Do : 하다 — 하다 구경 「불빛 지도」 시안</title>
+<style>
+  /* 색은 전부 mobile/lib/tokens.ts 값 그대로 (신규 색 없음) */
+  :root {
+    --bg: #FAF7F2; --surface: #FFFFFF; --line: #ECE6DE; --line-soft: #F1EBE3;
+    --ink: #2A2622; --sub: #6B645C; --faint: #9B938A; --faint2: #B0A899;
+    --brand: #FF6B35; --brand-tint: #FFF1E9; --brand-ink: #C7461F;
+    --done: #5C8A6A; --done-tint: #EAF1EC; --done-ink: #4A7657;
+    --gold: #B8862F; --tint-sage: #EDF1EC;
+    --night: #1A1A1A; --land: #404040; --coast: #737373;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Pretendard Variable', Pretendard, -apple-system, system-ui, sans-serif;
+    background: var(--line-soft); color: var(--ink);
+    display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; align-items: flex-start;
+    padding: 32px 16px; line-height: 1.5;
+  }
+  button { font-family: inherit; cursor: pointer; border: none; background: none; color: inherit; }
+
+  /* ── 폰 프레임 ── */
+  .phone {
+    width: 390px; height: 844px; background: var(--bg); border-radius: 36px;
+    border: 8px solid var(--night); overflow: hidden; display: flex; flex-direction: column;
+    box-shadow: 0 8px 24px rgba(0,0,0,.12); flex-shrink: 0;
+  }
+  .scroll { flex: 1; overflow-y: auto; padding: 20px 16px 24px; }
+  .page-title { font-size: 24px; font-weight: 700; }
+  .section-label { font-size: 14px; font-weight: 700; margin: 20px 0 10px; }
+  .collapsed {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+    padding: 12px 14px; font-size: 12px; color: var(--faint); margin-top: 12px;
+  }
+  .tabbar {
+    display: flex; border-top: 1px solid var(--line); background: var(--surface);
+    padding: 10px 0 14px; font-size: 11px; color: var(--faint);
+  }
+  .tabbar span { flex: 1; text-align: center; }
+  .tabbar .on { color: var(--brand); font-weight: 700; }
+
+  /* ── 지도 카드 ── */
+  .map-card {
+    position: relative; height: 470px; border-radius: 20px; overflow: hidden;
+    background: var(--night);
+  }
+  .map-card svg { width: 100%; height: 100%; display: block; }
+  .map-copy {
+    position: absolute; left: 14px; top: 12px; right: 96px;
+    color: var(--bg); font-size: 15px; font-weight: 700; pointer-events: none;
+  }
+  .map-copy small { display: block; font-size: 11px; font-weight: 500; color: var(--faint2); margin-top: 2px; }
+  .map-btn {
+    position: absolute; right: 12px; top: 12px; padding: 6px 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 700; color: var(--bg); border: 1px solid var(--coast);
+    background: rgba(26,26,26,.6);
+  }
+  .type-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .type-chip {
+    display: flex; align-items: center; gap: 5px; padding: 6px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; color: var(--ink); white-space: nowrap;
+    border: 1px solid var(--line); background: var(--surface); min-height: 30px;
+  }
+  .type-chip i { width: 8px; height: 8px; border-radius: 50%; display: block; }
+  .type-chip.off { opacity: .4; }
+
+  .region-hit { fill: transparent; cursor: pointer; }
+  .region-label { fill: var(--faint2); font-size: 12px; font-weight: 500; text-anchor: middle; pointer-events: none; }
+  .region-label.on { fill: var(--bg); font-weight: 700; }
+  .gu-label { fill: var(--line); font-size: 8px; text-anchor: middle; pointer-events: none; }
+  .halo { mix-blend-mode: screen; pointer-events: none; }
+  .core { pointer-events: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .halo.step5 { animation: breathe 3.6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+    @keyframes breathe { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.18); opacity: .75; } }
+  }
+
+  /* ── 지역 목록 (기존 익명 카드 그대로) ── */
+  .list-head { display: flex; justify-content: space-between; align-items: baseline; margin: 16px 0 10px; }
+  .list-head b { font-size: 14px; }
+  .list-head span { font-size: 12px; color: var(--faint); }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+    padding: 14px; margin-bottom: 10px;
+  }
+  .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; }
+  .card h4 { font-size: 16px; font-weight: 600; margin: 8px 0 2px; }
+  .card .meta { font-size: 12px; color: var(--sub); }
+  .evals { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+  .evals span { font-size: 12px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--sub); }
+  .follow { margin-top: 10px; font-size: 12px; font-weight: 700; color: var(--brand-ink); }
+  .empty {
+    background: var(--tint-sage); border-radius: 16px; padding: 20px; text-align: center;
+    font-size: 14px; color: var(--done-ink);
+  }
+  .empty button { margin-top: 10px; padding: 8px 16px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 13px; font-weight: 700; }
+  .anywhere { font-size: 12px; color: var(--faint); text-align: center; padding: 10px 0 0; }
+
+  /* ── 설명 패널 ── */
+  .notes { width: 400px; max-width: 100%; }
+  .notes h1 { font-size: 20px; margin-bottom: 4px; }
+  .notes > p { font-size: 13px; color: var(--sub); margin-bottom: 16px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+  .panel h2 { font-size: 14px; margin-bottom: 10px; }
+  .panel li { font-size: 13px; color: var(--sub); margin: 0 0 6px 16px; }
+  .seg { display: flex; background: var(--line-soft); border-radius: 12px; padding: 4px; gap: 4px; }
+  .seg button { flex: 1; padding: 8px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--sub); }
+  .seg button.on { background: var(--surface); color: var(--ink); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .mode-note { font-size: 12px; color: var(--sub); margin-top: 10px; }
+  .legend-night { background: var(--night); border-radius: 12px; padding: 6px 4px 8px; }
+  .legend-night svg { width: 100%; height: auto; display: block; }
+  .legend-night text { fill: var(--faint2); font-size: 10px; text-anchor: middle; }
+</style>
+</head>
+<body>
+
+<div class="phone">
+  <div class="scroll">
+    <div class="page-title">광장</div>
+    <div class="collapsed">무대 · 지금 합류할 수 있는 하다 — 기존 그대로 (시안에서는 접어 둠)</div>
+
+    <div class="section-label">하다 구경</div>
+    <div class="map-card">
+      <svg id="map" viewBox="-81 -60 502 690" preserveAspectRatio="xMidYMid meet" role="img" aria-label="대한민국 불빛 지도">
+        <defs id="defs"></defs>
+        <g id="land"></g>
+        <g id="lights"></g>
+        <g id="labels"></g>
+        <g id="hits"></g>
+      </svg>
+      <div class="map-copy" id="copy"></div>
+      <button class="map-btn" id="zoomBtn"></button>
+    </div>
+    <div class="type-chips" id="chips"></div>
+
+    <div class="list-head"><b id="listTitle"></b><span>최신순</span></div>
+    <div id="list"></div>
+  </div>
+  <div class="tabbar"><span>홈</span><span class="on">광장</span><span>울림</span><span>기록</span><span>해냈어요</span></div>
+</div>
+
+<div class="notes">
+  <h1>하다 구경 「불빛 지도」 시안</h1>
+  <p>누군가 하다를 시작하면 그 동네에 불이 하나 켜집니다. 지역을 누르면 확대되고, 아래 목록이 그 지역으로 바뀝니다.</p>
+
+  <div class="panel">
+    <h2>보여줄 데이터</h2>
+    <div class="seg" id="modeSeg">
+      <button data-mode="real">지금 실제 하다</button>
+      <button data-mode="sample">불빛이 늘었을 때 (예시)</button>
+    </div>
+    <div class="mode-note" id="modeNote"></div>
+  </div>
+
+  <div class="panel">
+    <h2>불빛 크기 — 함께하는 사람 수 5단계</h2>
+    <div class="legend-night"><svg id="legendSize" viewBox="0 0 360 86"></svg></div>
+    <ul style="margin-top:10px">
+      <li>1명 · 10명 · 100명 · 1,000명 · 5,000명을 넘을 때마다 한 단계씩 커집니다.</li>
+      <li>지도에는 숫자를 쓰지 않고 크기로만 보여줍니다.</li>
+      <li>5,000명 이상은 천천히 숨 쉬듯 밝아졌다 어두워집니다.</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h2>불빛 색 — 4분류 (새로 만들기와 같은 이름)</h2>
+    <div class="legend-night"><svg id="legendType" viewBox="0 0 360 70"></svg></div>
+    <ul style="margin-top:10px">
+      <li>내 하다 = 혼자만의 다짐 · 응원받기</li>
+      <li>우리 하다 = 함께 하기 (조직·모임 하다 포함)</li>
+      <li>누구나 합류 = 명사·조직 무대 포함. 무대 구분은 광장 위쪽 섹션이 맡습니다.</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h2>시안에 담긴 규칙</h2>
+    <ul>
+      <li>처음 열면 내 지역(시안은 서울)을 중심으로 확대됩니다.</li>
+      <li>4분류 모두 시군구까지 — 확대하면 동네 이름이 붙습니다.</li>
+      <li>불빛을 눌러도 방으로 가지 않습니다 (익명 유지).</li>
+      <li>목록은 최신순 고정, 지역끼리 비교하는 문구는 없습니다.</li>
+      <li>울릉도·독도는 오른쪽 작은 칸에 따로 그렸습니다.</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+// ───────── 기본 설정 ─────────
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const MAP_ASPECT = 470 / 342;                 // 지도 카드 세로/가로 비
+// 전국 보기 — 위쪽 문구에 가려지지 않게 지도 위아래로 여백을 둔다
+const NATION_VIEW = [-81, -60, 502, 502 * MAP_ASPECT];
+const MY_REGION = '서울';                      // 시안용 "내 지역"
+const COUNT_CAP = 99;                         // 100 이상은 "99+"
+
+// 4분류 — 색은 discover.tsx 의 KIND_BADGE 와 동일
+const KINDS = {
+  solo:    { label: '혼자만의 다짐', color: '#9B938A' },   // 내 하다
+  cheered: { label: '응원받기',     color: '#B8862F' },   // 내 하다
+  closed:  { label: '함께 하기',    color: '#FF6B35' },   // 우리 하다 (조직·모임 하다 포함)
+  open:    { label: '누구나 합류',  color: '#5C8A6A' },   // 명사·조직 무대 포함 — 따로 구분하지 않는다
+};
+
+// 불빛 크기 5단계 (지도 단위). core = 가운데 점, halo = 후광 반지름
+const SIZE_STEPS = [
+  { upTo: 9,        label: '1명~',     core: 2.2, halo: 5 },
+  { upTo: 99,       label: '10명~',    core: 2.8, halo: 9 },
+  { upTo: 999,      label: '100명~',   core: 3.4, halo: 14 },
+  { upTo: 4999,     label: '1,000명~', core: 4.0, halo: 20 },
+  { upTo: Infinity, label: '5,000명~', core: 4.6, halo: 27 },
+];
+const sizeStepOf = (members) => SIZE_STEPS.findIndex((s) => members <= s.upTo);
+
+// 경도·위도 → 지도 좌표 (위도 1도 = 100, 경도는 위도 36도 기준 보정)
+const project = (lon, lat) => [(lon - 125.7) * 80.9, (38.75 - lat) * 100];
+
+// 17개 시도: 중심 좌표, 불빛이 흩어지는 반지름, 이름표 위치, 시군구 예시
+const REGIONS = [
+  { name: '경기', lon: 127.30, lat: 37.22, spread: 26, labelAt: [-2, 36],  gus: ['수원시', '고양시', '성남시', '용인시'] },
+  { name: '강원', lon: 128.30, lat: 37.75, spread: 30, labelAt: [0, -36],  gus: ['춘천시', '강릉시', '원주시'] },
+  { name: '충북', lon: 127.78, lat: 36.78, spread: 16, labelAt: [24, -14], gus: ['청주시', '충주시'] },
+  { name: '충남', lon: 126.80, lat: 36.50, spread: 20, labelAt: [-8, 30],  gus: ['천안시', '공주시', '서산시'] },
+  { name: '전북', lon: 127.10, lat: 35.75, spread: 22, labelAt: [-6, 32],  gus: ['전주시', '군산시', '익산시'] },
+  { name: '전남', lon: 126.95, lat: 34.80, spread: 22, labelAt: [0, 32],   gus: ['순천시', '여수시', '목포시'] },
+  { name: '경북', lon: 128.75, lat: 36.40, spread: 30, labelAt: [0, -36],  gus: ['포항시', '안동시', '경주시'] },
+  { name: '경남', lon: 128.25, lat: 35.35, spread: 22, labelAt: [-4, 32],  gus: ['창원시', '진주시', '통영시'] },
+  { name: '제주', lon: 126.55, lat: 33.38, spread: 14, labelAt: [0, 26],   gus: ['제주시', '서귀포시'] },
+  { name: '세종', lon: 127.27, lat: 36.56, spread: 5,  labelAt: [-16, -6], gus: ['세종시'] },
+  { name: '대전', lon: 127.40, lat: 36.33, spread: 7,  labelAt: [18, 12],  gus: ['유성구', '서구', '중구'] },
+  { name: '광주', lon: 126.85, lat: 35.16, spread: 7,  labelAt: [-20, 4],  gus: ['북구', '서구', '광산구'] },
+  { name: '대구', lon: 128.60, lat: 35.87, spread: 8,  labelAt: [0, 20],   gus: ['수성구', '달서구', '중구'] },
+  { name: '울산', lon: 129.30, lat: 35.55, spread: 7,  labelAt: [10, -12], gus: ['남구', '울주군'] },
+  { name: '부산', lon: 129.05, lat: 35.17, spread: 9,  labelAt: [8, 22],   gus: ['해운대구', '수영구', '사하구'] },
+  { name: '인천', lon: 126.62, lat: 37.46, spread: 8,  labelAt: [-22, 6],  gus: ['연수구', '부평구', '남동구'] },
+  { name: '서울', lon: 126.98, lat: 37.56, spread: 13, labelAt: [0, -19],  gus: ['마포구', '성동구', '종로구', '은평구', '송파구'] },
+];
+REGIONS.forEach((region) => { [region.x, region.y] = project(region.lon, region.lat); });
+const regionByName = Object.fromEntries(REGIONS.map((region) => [region.name, region]));
+
+// 본토 해안선 (경도, 위도) — 단순화한 윤곽
+const COAST = [
+  [126.68,37.95],[127.10,38.28],[127.80,38.32],[128.36,38.61],[128.60,38.20],[128.95,37.77],
+  [129.35,37.10],[129.45,36.60],[129.40,36.10],[129.57,36.05],[129.42,35.80],[129.45,35.50],
+  [129.25,35.20],[129.00,35.05],[128.60,34.85],[128.40,34.85],[128.05,34.92],[127.75,34.72],
+  [127.35,34.52],[126.95,34.40],[126.55,34.30],[126.25,34.45],[126.35,34.80],[126.25,35.10],
+  [126.45,35.45],[126.50,35.75],[126.65,35.98],[126.50,36.30],[126.15,36.70],[126.35,36.95],
+  [126.75,36.95],[126.60,37.20],[126.60,37.45],[126.40,37.65],
+];
+
+// ───────── 데이터 ─────────
+// ① 지금 실제 하다 — 2026-12-18 운영 DB 조회 (구경 노출 켜짐 · 진행 중). 위치 정보는 아직 없어 임시 배치.
+const REAL_HADAS = [
+  { kind: 'open',   title: '일상 속 아름다운 풍경사진 올리기', category: '기타', impact: false, created: '2026-11-17', members: 1, region: '제주', gu: '제주시' },
+  { kind: 'open',   title: '100일 하늘보고 명상하기',         category: '건강', impact: false, created: '2026-09-26', members: 5, region: '강원', gu: '강릉시' },
+  { kind: 'open',   title: '매일 8천보 걷기',                 category: '건강', impact: false, created: '2026-09-08', members: 5, region: '서울', gu: '마포구' },
+  { kind: 'closed', title: '영양제 챙겨먹기',                 category: '건강', impact: false, created: '2026-07-13', members: 2, region: '경기', gu: '수원시' },
+];
+
+// ② 예시 — 불빛이 늘었을 때의 모습 (지어낸 데이터)
+const SAMPLE_TITLES = {
+  solo:    [['새벽 5시 기상', '생활'], ['하루 한 쪽 필사', '독서'], ['물 2리터 마시기', '건강'], ['매일 일기 쓰기', '생활'], ['영어 문장 3개 외우기', '공부'], ['저녁 스트레칭 10분', '건강']],
+  cheered: [['금연 100일', '건강'], ['자격증 시험 준비', '공부'], ['10kg 감량', '건강'], ['첫 마라톤 완주 준비', '운동']],
+  closed:  [['가족 저녁 산책', '건강'], ['동네 러닝 주 3회', '운동'], ['동료와 계단 오르기', '운동'], ['독서 모임 한 달 한 권', '독서'], ['친구들과 아침 인증', '생활']],
+  open:    [['동네 쓰레기 줍기', '사회공헌', true], ['매일 8천보 걷기', '건강'], ['텀블러 쓰기 30일', '사회공헌', true], ['하루 한 번 안부 전화', '사회공헌', true], ['출근길 한 정거장 걷기', '건강'], ['헌혈 릴레이', '사회공헌', true], ['하늘 사진 한 장', '기타']],
+};
+const SAMPLE_MEMBERS = { solo: [1], cheered: [2, 6, 15], closed: [2, 5, 12, 40, 150], open: [3, 30, 150, 400, 1200, 6000] };
+const SAMPLE_COUNT_BY_REGION = { 서울: 14, 경기: 11, 부산: 7, 인천: 4, 대구: 4, 대전: 3, 광주: 3, 울산: 2, 세종: 1, 강원: 3, 충북: 2, 충남: 3, 전북: 3, 전남: 2, 경북: 3, 경남: 4, 제주: 3 };
+const SAMPLE_ANYWHERE_COUNT = 12;             // 위치를 켜지 않은 하다 수 (예시)
+
+// 새로고침해도 같은 그림이 나오도록 고정 난수 사용
+function makeRandom(seed) {
+  return () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const pick = (random, items) => items[Math.floor(random() * items.length)];
+
+function buildSampleHadas() {
+  const random = makeRandom(20261218);
+  const hadas = [];
+  for (const [regionName, count] of Object.entries(SAMPLE_COUNT_BY_REGION)) {
+    for (let i = 0; i < count; i++) {
+      const roll = random();
+      const kind = roll < 0.35 ? 'solo' : roll < 0.5 ? 'cheered' : roll < 0.75 ? 'closed' : 'open';
+      const [title, category, impact] = pick(random, SAMPLE_TITLES[kind]);
+      const daysAgo = Math.floor(random() * 90);
+      const created = new Date(Date.UTC(2026, 11, 18 - daysAgo)).toISOString().slice(0, 10);
+      hadas.push({
+        kind, title, category, impact: !!impact, created,
+        members: pick(random, SAMPLE_MEMBERS[kind]),
+        region: regionName,
+        gu: pick(random, regionByName[regionName].gus),
+      });
+    }
+  }
+  return hadas;
+}
+
+// 불빛 자리 — 4분류 모두 시군구까지 보여준다 (시안은 실제 시군구 좌표 대신 지역 안에 흩어 놓음)
+function placeLights(hadas) {
+  const random = makeRandom(7);
+  return hadas.map((hada) => {
+    const region = regionByName[hada.region];
+    const reach = region.spread;
+    const angle = random() * Math.PI * 2;
+    const distance = reach * Math.sqrt(random());
+    const flatten = region.name === '제주' ? 0.4 : 1;   // 제주는 가로로 긴 섬
+    return { ...hada, x: region.x + Math.cos(angle) * distance, y: region.y + Math.sin(angle) * distance * flatten };
+  });
+}
+
+const DATASETS = {
+  real:   { lights: placeLights(REAL_HADAS), anywhere: 0,
+            note: '운영 DB에서 오늘 조회한 진행 중 하다 4개입니다(구경 노출이 켜진 것만). 아직 위치 정보가 없어 지역은 임시로 배치했습니다.' },
+  sample: { lights: placeLights(buildSampleHadas()), anywhere: SAMPLE_ANYWHERE_COUNT,
+            note: '하다가 70개쯤 됐을 때의 모습을 지어낸 데이터로 보여줍니다.' },
+};
+
+// ───────── 화면 상태 ─────────
+const state = { mode: 'real', region: null, hiddenKinds: new Set(), view: [...NATION_VIEW] };
+
+const element = (id) => document.getElementById(id);
+function svgNode(tag, attrs = {}, text) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  if (text != null) node.textContent = text;
+  return node;
+}
+const capCount = (count) => (count > COUNT_CAP ? `${COUNT_CAP}+` : String(count));
+const visibleLights = () => DATASETS[state.mode].lights.filter((light) => !state.hiddenKinds.has(light.kind));
+
+// ───────── 지도 바탕 (한 번만 그림) ─────────
+function smoothClosedPath(points) {
+  // 점들을 부드러운 곡선으로 잇는다 (Catmull-Rom → 베지어)
+  const count = points.length;
+  let path = `M${points[0][0].toFixed(1)},${points[0][1].toFixed(1)}`;
+  for (let i = 0; i < count; i++) {
+    const before = points[(i - 1 + count) % count], from = points[i];
+    const to = points[(i + 1) % count], after = points[(i + 2) % count];
+    const c1 = [from[0] + (to[0] - before[0]) / 6, from[1] + (to[1] - before[1]) / 6];
+    const c2 = [to[0] - (after[0] - from[0]) / 6, to[1] - (after[1] - from[1]) / 6];
+    path += ` C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${to[0].toFixed(1)},${to[1].toFixed(1)}`;
+  }
+  return path + 'Z';
+}
+
+function drawBase() {
+  const defs = element('defs');
+  for (const [kind, { color }] of Object.entries(KINDS)) {
+    const gradient = svgNode('radialGradient', { id: `glow-${kind}` });
+    gradient.append(
+      svgNode('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '.95' }),
+      svgNode('stop', { offset: '.4', 'stop-color': color, 'stop-opacity': '.4' }),
+      svgNode('stop', { offset: '1', 'stop-color': color, 'stop-opacity': '0' }),
+    );
+    defs.append(gradient);
+  }
+
+  const land = element('land');
+  const landStyle = { fill: '#404040', 'fill-opacity': '.5', stroke: '#737373', 'stroke-opacity': '.6', 'stroke-width': '1' };
+  land.append(svgNode('path', { d: smoothClosedPath(COAST.map(([lon, lat]) => project(lon, lat))), ...landStyle }));
+  const [jejuX, jejuY] = project(126.55, 33.38);
+  land.append(svgNode('ellipse', { cx: jejuX, cy: jejuY, rx: 36, ry: 15, ...landStyle }));
+  // 울릉도·독도 — 본토와 멀어 작은 칸에 따로
+  land.append(svgNode('rect', { x: 338, y: 96, width: 66, height: 42, rx: 6, fill: 'none', stroke: '#737373', 'stroke-opacity': '.5', 'stroke-width': '.8' }));
+  land.append(svgNode('circle', { cx: 356, cy: 113, r: 3, ...landStyle }));
+  land.append(svgNode('circle', { cx: 387, cy: 117, r: 1.6, ...landStyle }));
+  land.append(svgNode('text', { x: 371, y: 132, 'font-size': 8, 'text-anchor': 'middle', fill: '#9B938A' }, '울릉도 · 독도'));
+
+  const hits = element('hits');
+  for (const region of REGIONS) {
+    const hit = svgNode('circle', { cx: region.x, cy: region.y, r: Math.max(region.spread, 12), class: 'region-hit' });
+    hit.append(svgNode('title', {}, region.name));
+    hit.addEventListener('click', () => selectRegion(region.name));
+    hits.append(hit);
+  }
+}
+
+// ───────── 불빛 ─────────
+function lightNode(light, showGuLabel) {
+  const step = sizeStepOf(light.members);
+  const { core, halo } = SIZE_STEPS[step];
+  const { color } = KINDS[light.kind];
+  const group = svgNode('g', { class: 'pin', 'data-x': light.x, 'data-y': light.y });
+  group.append(svgNode('circle', { r: halo, fill: `url(#glow-${light.kind})`, class: `halo step${step + 1}` }));
+  group.append(svgNode('circle', { r: core, fill: color, class: 'core' }));
+  group.append(svgNode('circle', { r: core * 0.45, fill: '#FAF7F2', 'fill-opacity': '.85', class: 'core' }));
+  if (showGuLabel && light.gu) group.append(svgNode('text', { y: halo * 0.6 + 12, class: 'gu-label' }, light.gu));
+  return group;
+}
+
+function renderMap() {
+  const lights = visibleLights();
+  const lightLayer = element('lights');
+  // 동네 이름은 확대한 지역에서만, 같은 동네는 한 번만 붙인다 (겹침 방지)
+  const labeledGus = new Set();
+  lightLayer.replaceChildren(...lights.map((light) => {
+    const showGuLabel = light.region === state.region && !!light.gu && !labeledGus.has(light.gu);
+    if (showGuLabel) labeledGus.add(light.gu);
+    return lightNode(light, showGuLabel);
+  }));
+
+  // 이름표 — 불빛이 있는 지역만
+  const litRegions = new Set(lights.map((light) => light.region));
+  const labelLayer = element('labels');
+  labelLayer.replaceChildren(...REGIONS.filter((region) => litRegions.has(region.name)).map((region) => {
+    const group = svgNode('g', { class: 'pin', 'data-x': region.x, 'data-y': region.y });
+    group.append(svgNode('text', {
+      x: region.labelAt[0], y: region.labelAt[1],
+      class: 'region-label' + (region.name === state.region ? ' on' : ''),
+    }, region.name));
+    return group;
+  }));
+  applyPinScale();
+}
+
+// 확대해도 불빛·이름표가 화면에서 너무 커지지 않게 지도 배율의 일부만 따라간다
+function applyPinScale() {
+  const scale = Math.pow(state.view[2] / NATION_VIEW[2], 0.7);
+  document.querySelectorAll('#map .pin').forEach((pin) => {
+    pin.setAttribute('transform', `translate(${pin.dataset.x} ${pin.dataset.y}) scale(${scale.toFixed(3)})`);
+  });
+}
+
+// ───────── 확대·이동 ─────────
+function viewForRegion(regionName) {
+  if (!regionName) return [...NATION_VIEW];
+  const region = regionByName[regionName];
+  const width = Math.min(260, Math.max(110, region.spread * 10));  // 좁은 광역시는 더 가까이, 넓은 도는 덜 가까이
+  const height = width * MAP_ASPECT;
+  return [region.x - width / 2, region.y - height / 2, width, height];
+}
+
+let animationFrame = 0;
+function animateViewTo(target) {
+  cancelAnimationFrame(animationFrame);
+  const from = [...state.view];
+  const DURATION_MS = 650;
+  const startedAt = performance.now();
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const tick = (now) => {
+    const progress = reduceMotion ? 1 : Math.min(1, (now - startedAt) / DURATION_MS);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    state.view = from.map((value, i) => value + (target[i] - value) * eased);
+    element('map').setAttribute('viewBox', state.view.map((value) => value.toFixed(2)).join(' '));
+    applyPinScale();
+    if (progress < 1) animationFrame = requestAnimationFrame(tick);
+  };
+  animationFrame = requestAnimationFrame(tick);
+}
+
+function selectRegion(regionName) {
+  state.region = regionName;
+  renderMap();
+  renderPanel();
+  animateViewTo(viewForRegion(regionName));
+}
+
+// ───────── 지도 위 문구 · 칩 · 목록 ─────────
+function renderPanel() {
+  const lights = visibleLights();
+  const inRegion = state.region ? lights.filter((light) => light.region === state.region) : lights;
+
+  const copy = element('copy');
+  copy.replaceChildren();
+  if (state.region) {
+    copy.append(inRegion.length
+      ? `${state.region}에 불빛 ${capCount(inRegion.length)}개가 켜져 있어요`
+      : `${state.region}엔 아직 불빛이 없어요`);
+    if (state.region === MY_REGION) copy.append(Object.assign(document.createElement('small'), { textContent: '내 지역' }));
+  } else {
+    const litRegionCount = new Set(lights.map((light) => light.region)).size;
+    copy.append(`전국 ${litRegionCount}곳에 불빛이 켜져 있어요`);
+    copy.append(Object.assign(document.createElement('small'), { textContent: '지역을 누르면 가까이 볼 수 있어요' }));
+  }
+  element('zoomBtn').textContent = state.region ? '전국 보기' : '내 지역';
+
+  element('listTitle').textContent = state.region ? `${state.region}의 하다` : '전국의 하다';
+  const list = element('list');
+  list.replaceChildren();
+  const LIST_LIMIT = 5;
+  const newestFirst = [...inRegion].sort((a, b) => b.created.localeCompare(a.created));
+  for (const hada of newestFirst.slice(0, LIST_LIMIT)) list.append(cardNode(hada));
+
+  if (!newestFirst.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.innerHTML = '이 지역의 첫 불빛을 켜보세요<br><button>하다 시작하기</button>';
+    list.append(empty);
+  } else if (newestFirst.length > LIST_LIMIT) {
+    const more = document.createElement('div');
+    more.className = 'anywhere';
+    more.textContent = '더 보기';
+    list.append(more);
+  }
+  const anywhereCount = DATASETS[state.mode].anywhere;
+  if (anywhereCount && !state.region) {
+    const anywhere = document.createElement('div');
+    anywhere.className = 'anywhere';
+    anywhere.textContent = `어디서나 · 위치를 켜지 않은 하다 ${capCount(anywhereCount)}개는 아래 목록에서 그대로 볼 수 있어요`;
+    list.append(anywhere);
+  }
+}
+
+function cardNode(hada) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const badge = Object.assign(document.createElement('span'), { className: 'badge', textContent: KINDS[hada.kind].label });
+  badge.style.background = KINDS[hada.kind].color;
+  card.append(badge);
+  card.append(Object.assign(document.createElement('h4'), { textContent: hada.title }));
+  const place = `${hada.region} ${hada.gu}`;
+  card.append(Object.assign(document.createElement('div'), { className: 'meta', textContent: `${hada.category} · ${place}` }));
+  const evals = Object.assign(document.createElement('div'), { className: 'evals' });
+  for (const label of ['✨ 기발', '😱 대단', '🥹 뭉클', '💫 새로움']) evals.append(Object.assign(document.createElement('span'), { textContent: label }));
+  card.append(evals, Object.assign(document.createElement('div'), { className: 'follow', textContent: '따라하기' }));
+  return card;
+}
+
+function renderChips() {
+  const chips = element('chips');
+  chips.replaceChildren(...Object.entries(KINDS).map(([kind, { label, color }]) => {
+    const chip = document.createElement('button');
+    chip.className = 'type-chip' + (state.hiddenKinds.has(kind) ? ' off' : '');
+    chip.setAttribute('aria-pressed', String(!state.hiddenKinds.has(kind)));
+    const dot = document.createElement('i');
+    dot.style.background = color;
+    chip.append(dot, label);
+    chip.addEventListener('click', () => {
+      state.hiddenKinds.has(kind) ? state.hiddenKinds.delete(kind) : state.hiddenKinds.add(kind);
+      renderChips(); renderMap(); renderPanel();
+    });
+    return chip;
+  }));
+}
+
+function renderMode() {
+  document.querySelectorAll('#modeSeg button').forEach((button) => button.classList.toggle('on', button.dataset.mode === state.mode));
+  element('modeNote').textContent = DATASETS[state.mode].note;
+}
+
+// ───────── 설명 패널의 범례 ─────────
+function drawLegends() {
+  const sizeLegend = element('legendSize');
+  SIZE_STEPS.forEach((step, i) => {
+    const x = 36 + i * 72;
+    sizeLegend.append(svgNode('circle', { cx: x, cy: 36, r: step.halo, fill: 'url(#glow-closed)', class: `halo step${i + 1}` }));
+    sizeLegend.append(svgNode('circle', { cx: x, cy: 36, r: step.core, fill: KINDS.closed.color }));
+    sizeLegend.append(svgNode('circle', { cx: x, cy: 36, r: step.core * 0.45, fill: '#FAF7F2', 'fill-opacity': '.85' }));
+    sizeLegend.append(svgNode('text', { x, y: 80 }, step.label));
+  });
+  const typeLegend = element('legendType');
+  const samples = Object.entries(KINDS).map(([kind, { label }]) => ({ kind, label }));
+  samples.forEach((sample, i) => {
+    const x = 45 + i * 90;
+    const { core, halo } = SIZE_STEPS[2];
+    typeLegend.append(svgNode('circle', { cx: x, cy: 28, r: halo, fill: `url(#glow-${sample.kind})`, class: 'halo' }));
+    typeLegend.append(svgNode('circle', { cx: x, cy: 28, r: core, fill: KINDS[sample.kind].color }));
+    typeLegend.append(svgNode('circle', { cx: x, cy: 28, r: core * 0.45, fill: '#FAF7F2', 'fill-opacity': '.85' }));
+    typeLegend.append(svgNode('text', { x, y: 62 }, sample.label));
+  });
+}
+
+// ───────── 시작 ─────────
+element('zoomBtn').addEventListener('click', () => selectRegion(state.region ? null : MY_REGION));
+document.querySelectorAll('#modeSeg button').forEach((button) => button.addEventListener('click', () => {
+  state.mode = button.dataset.mode;
+  renderMode(); renderMap(); renderPanel();
+}));
+
+// 주소 뒤에 ?mode=sample (예시 데이터) · ?nation (전국에서 멈춤) 을 붙여 바로 열 수 있다
+const urlParams = new URLSearchParams(location.search);
+if (urlParams.get('mode') === 'sample') state.mode = 'sample';
+
+drawBase();
+drawLegends();
+renderMode();
+renderChips();
+renderMap();
+renderPanel();
+// 앱을 열면 전국을 잠깐 보여준 뒤 내 지역으로 다가간다
+if (!urlParams.has('nation')) setTimeout(() => selectRegion(MY_REGION), 900);
+</script>
+</body>
+</html>
