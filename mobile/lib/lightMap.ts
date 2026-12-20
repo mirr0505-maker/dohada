@@ -7,12 +7,12 @@ import { findSido, findSigungu, projectToMap, sigunguMapPoint } from './regions'
 export type LightSizeStep = BrowseLightGroup['sizeStep'];
 export type MapView = readonly [number, number, number, number];   // [x, y, w, h] — SVG viewBox
 
-// ─── 4분류: 칩·지도 순서 = 새로 만들기 화면(create.tsx ROOM_TYPES), 색 = discover.tsx KIND_BADGE ───
+// ─── 4분류: 칩·지도 순서 = 새로 만들기 화면(create.tsx ROOM_TYPES), 이름·색 = discover.tsx KIND_BADGE ───
 export const LIGHT_KINDS: readonly { kind: ChallengeKind; label: string; color: string }[] = [
   { kind: 'cheered', label: '응원받기', color: colors.gold },
-  { kind: 'solo', label: '혼자만의 다짐', color: colors.faint },
-  { kind: 'closed', label: '함께 하기', color: colors.brand },
-  { kind: 'open', label: '누구나 합류', color: colors.done },
+  { kind: 'solo', label: '나홀로', color: colors.faint },
+  { kind: 'closed', label: '다함께', color: colors.brand },
+  { kind: 'open', label: '누구나', color: colors.done },
 ];
 
 // 불빛 크기 5단계 (지도 단위). core = 가운데 점, halo = 후광 반지름 — 시안 SIZE_STEPS 그대로
