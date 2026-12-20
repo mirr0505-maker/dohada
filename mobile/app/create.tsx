@@ -463,6 +463,7 @@ export default function CreateChallenge() {
                   <Text style={styles.lightLabel}>내 동네에 불빛 켜기</Text>
                   <Text style={styles.lightDesc}>
                     하다 제목과 내 동네(시군구)가 지도에 익명으로 보여요. 누가 만들었는지는 보이지 않아요.
+                    {kind === 'open' ? ' 누구나 하다는 불빛을 누르면 제목이 보여요.' : ''}
                   </Text>
                 </View>
                 <Switch

@@ -125,7 +125,7 @@ export function BrowseSettingsCard({ challenge, myUserId, onChanged }: Props) {
           ) : null}
           <Text style={styles.desc}>
             {browseVisible
-              ? '하다 제목과 내 동네(시군구)가 지도에 익명으로 보여요.'
+              ? `하다 제목과 내 동네(시군구)가 지도에 익명으로 보여요.${challenge.kind === 'open' ? ' 누구나 하다는 불빛을 누르면 제목이 보여요.' : ''}`
               : '하다 구경에 보이기를 켜야 불빛도 보여요'}
           </Text>
         </View>

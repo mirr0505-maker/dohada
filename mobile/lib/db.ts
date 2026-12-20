@@ -10,7 +10,7 @@ import { reportError } from './sentry';
 import type {
   ChallengeWithCount, ChallengeKind, ChallengeGoalType, ChallengeMemberRole, ChallengeFrequency, MemberWithToday, ProofWithRelations, DbChallenge,
   CommentWithAuthor, CheerType,
-  OpenChallengeCard, ChallengeVoteType, ChallengeVoteCounts, BrowseChallengeCard, BrowseLightGroup,
+  OpenChallengeCard, ChallengeVoteType, ChallengeVoteCounts, BrowseChallengeCard, BrowseLightGroup, BrowseOpenLight,
   DbCompletionStory, CompletionStoryCard, StoryVisibility,
 } from './types';
 
@@ -451,6 +451,18 @@ export async function fetchBrowseLights(): Promise<BrowseLightGroup[]> {
     kind: r.kind as ChallengeKind,
     sizeStep: Number(r.size_step) as BrowseLightGroup['sizeStep'],
     count: Number(r.light_count) || 0,
+  }));
+}
+
+// 🚀 누구나 불빛 (0108) — 지도에 켜진 누구나 하다의 id·제목 (최신순). 다른 분류는 서버가 내려주지 않는다(익명).
+export async function fetchBrowseOpenLights(): Promise<BrowseOpenLight[]> {
+  const { data, error } = await supabase.rpc('browse_open_lights');
+  if (error) throw error;
+  return (data ?? []).map((r: any) => ({
+    id: r.id,
+    title: r.title ?? '',
+    regionCode: r.region_code,
+    sizeStep: Number(r.size_step) as BrowseOpenLight['sizeStep'],
   }));
 }
 

@@ -1,8 +1,8 @@
 // 🚀 불빛 지도 순수 로직 — 윤곽선·불빛 자리·확대 계산·개수 세기. React 의존 없음(테스트 대상).
 // 기준 시안 = prototype/hada-light-map.html
-import type { BrowseLightGroup, ChallengeKind } from '@/lib/types';
+import type { BrowseLightGroup, BrowseOpenLight, ChallengeKind } from '@/lib/types';
 import { colors } from './tokens';
-import { findSido, findSigungu, projectToMap, sigunguMapPoint } from './regions';
+import { SIDO_LIST, findSido, findSigungu, projectToMap, sigunguMapPoint } from './regions';
 
 export type LightSizeStep = BrowseLightGroup['sizeStep'];
 export type MapView = readonly [number, number, number, number];   // [x, y, w, h] — SVG viewBox
@@ -82,6 +82,9 @@ export type PlacedLight = {
   kind: ChallengeKind;
   sizeStep: LightSizeStep;
   regionCode: string;
+  // 누구나(open) 불빛만 — 눌렀을 때 보여줄 하다 (0108). 없으면 못 누르는 불빛(익명)
+  challengeId?: string;
+  title?: string;
 };
 
 // 한 그룹(같은 시군구·분류·크기)에서 그리는 불빛 수 상한.
@@ -112,7 +115,19 @@ function makeRandom(seed: number): () => number {
   };
 }
 
-export function placeLights(groups: readonly BrowseLightGroup[], hiddenKinds: ReadonlySet<ChallengeKind>): PlacedLight[] {
+// openLights = 누구나 불빛의 하다(최신순, 0108). 자리·개수는 그룹 기준 그대로 두고,
+// 누구나 그룹의 i번째 불빛에 같은 동네·크기의 i번째 하다를 붙인다. 모자라면 그 불빛은 못 누른다.
+export function placeLights(
+  groups: readonly BrowseLightGroup[],
+  hiddenKinds: ReadonlySet<ChallengeKind>,
+  openLights: readonly BrowseOpenLight[] = [],
+): PlacedLight[] {
+  const openByGroup = new Map<string, BrowseOpenLight[]>();
+  for (const openLight of openLights) {
+    const groupKey = `${openLight.regionCode}|${openLight.sizeStep}`;
+    const list = openByGroup.get(groupKey);
+    if (list) list.push(openLight); else openByGroup.set(groupKey, [openLight]);
+  }
   const placed: PlacedLight[] = [];
   for (const group of groups) {
     if (hiddenKinds.has(group.kind)) continue;
@@ -121,9 +136,11 @@ export function placeLights(groups: readonly BrowseLightGroup[], hiddenKinds: Re
     const [centerX, centerY] = sigunguMapPoint(sigungu);
     const random = makeRandom(hashSeed(`${group.regionCode}|${group.kind}|${group.sizeStep}`));
     const drawCount = Math.min(Math.max(0, Math.floor(group.count)), MAX_LIGHTS_PER_GROUP);
+    const groupOpenLights = group.kind === 'open' ? openByGroup.get(`${group.regionCode}|${group.sizeStep}`) ?? [] : [];
     for (let index = 0; index < drawCount; index++) {
       const angle = random() * Math.PI * 2;
       const distance = SCATTER_RADIUS * Math.sqrt(random());   // sqrt = 원 안에 고르게
+      const openLight = groupOpenLights[index];
       placed.push({
         key: `${group.regionCode}-${group.kind}-${group.sizeStep}-${index}`,
         x: centerX + Math.cos(angle) * distance,
@@ -131,6 +148,7 @@ export function placeLights(groups: readonly BrowseLightGroup[], hiddenKinds: Re
         kind: group.kind,
         sizeStep: group.sizeStep,
         regionCode: group.regionCode,
+        ...(openLight ? { challengeId: openLight.id, title: openLight.title } : {}),
       });
     }
   }
@@ -155,6 +173,94 @@ export function viewForSido(sidoCode: string | null, mapAspect: number = MAP_ASP
 const PIN_SCALE_EXPONENT = 0.7;
 export function pinScaleFor(viewWidth: number): number {
   return Math.pow(viewWidth / NATION_VIEW_WIDTH, PIN_SCALE_EXPONENT);
+}
+
+// ─── 손으로 확대·축소·이동 (핀치·＋－ 버튼) ─────────────────
+// 가장 가까이 = 폭 40 지도 단위(≈ 경도 0.5도) — 서울 자치구 불빛이 손가락으로 따로 눌릴 만큼. 가장 멀리 = 전국 보기
+export const ZOOM_CLOSEST_WIDTH = 40;
+export const ZOOM_BUTTON_FACTOR = 2;   // ＋ 한 번 = 2배 가까이, － 한 번 = 2배 멀리
+
+// 움직일 수 있는 범위 = 전국 보기 + 모든 시도 확대 화면을 다 담는 사각형.
+// 이유: 제주처럼 전국 보기 밖으로 살짝 걸친 시도 화면에서 핀치를 시작해도 화면이 튀지 않게.
+const MAP_BOUNDS = SIDO_LIST.reduce(
+  (bounds, sido) => {
+    const [x, y, width, height] = viewForSido(sido.code);
+    return {
+      left: Math.min(bounds.left, x), top: Math.min(bounds.top, y),
+      right: Math.max(bounds.right, x + width), bottom: Math.max(bounds.bottom, y + height),
+    };
+  },
+  { left: NATION_VIEW_X, top: NATION_VIEW_Y, right: NATION_VIEW_X + NATION_VIEW_WIDTH, bottom: NATION_VIEW_Y + NATION_VIEW_WIDTH * MAP_ASPECT },
+);
+
+function clampRange(value: number, min: number, max: number): number {
+  if (max < min) return (min + max) / 2;
+  return Math.min(max, Math.max(min, value));
+}
+
+// 폭은 [가장 가까이, 전국] 사이로, 위치는 지도 범위 안으로. 세로/가로 비는 유지한다.
+export function clampView(view: MapView): MapView {
+  const aspect = view[3] / view[2];
+  const width = clampRange(view[2], ZOOM_CLOSEST_WIDTH, NATION_VIEW_WIDTH);
+  const height = width * aspect;
+  return [
+    clampRange(view[0], MAP_BOUNDS.left, MAP_BOUNDS.right - width),
+    clampRange(view[1], MAP_BOUNDS.top, MAP_BOUNDS.bottom - height),
+    width,
+    height,
+  ];
+}
+
+// factor > 1 이면 가까이(폭이 1/factor). (focusX, focusY) 지도 지점이 화면에서 제자리에 머문다.
+export function zoomViewAt(view: MapView, factor: number, focusX: number, focusY: number): MapView {
+  const width = clampRange(view[2] / factor, ZOOM_CLOSEST_WIDTH, NATION_VIEW_WIDTH);
+  const ratio = width / view[2];
+  return clampView([focusX - (focusX - view[0]) * ratio, focusY - (focusY - view[1]) * ratio, width, view[3] * ratio]);
+}
+
+// 지도 단위로 옮긴다 (dx > 0 = 화면이 동쪽을 더 보여줌)
+export function panView(view: MapView, dx: number, dy: number): MapView {
+  return clampView([view[0] + dx, view[1] + dy, view[2], view[3]]);
+}
+
+// ─── 터치 판정 ───────────────────────────────────────────
+// 카드 비율 = view 비율이라 화면 좌표 → 지도 좌표는 선형: 지도 = view 시작 + 화면 × (view 폭 / 카드 폭)
+const LIGHT_TOUCH_MIN_DP = 22;   // 작은 불빛도 손가락 끝 크기(화면 22dp 반경)로는 눌린다
+const SIDO_HIT_MIN_RADIUS = 12;  // 작은 광역시도 손가락으로 누를 수 있게 (지도 단위)
+
+export type MapHit = { type: 'light'; light: PlacedLight } | { type: 'sido'; sidoCode: string } | null;
+
+// ① 누를 수 있는 불빛(challengeId 있는 것) 중 가장 가까운 것 → ② 시도 원(좁은 광역시 우선) → ③ 없음
+export function hitTestMap(
+  view: MapView, layoutWidth: number, screenX: number, screenY: number, lights: readonly PlacedLight[],
+): MapHit {
+  if (layoutWidth <= 0) return null;
+  const unitsPerDp = view[2] / layoutWidth;
+  const mapX = view[0] + screenX * unitsPerDp;
+  const mapY = view[1] + screenY * unitsPerDp;
+  const pinScale = pinScaleFor(view[2]);
+
+  let nearest: PlacedLight | null = null;
+  let nearestDistance = Infinity;
+  for (const light of lights) {
+    if (!light.challengeId) continue;
+    const hitRadius = Math.max(LIGHT_TOUCH_MIN_DP * unitsPerDp, SIZE_STEPS[light.sizeStep].halo * pinScale);
+    const distance = Math.hypot(light.x - mapX, light.y - mapY);
+    if (distance <= hitRadius && distance < nearestDistance) {
+      nearest = light;
+      nearestDistance = distance;
+    }
+  }
+  if (nearest) return { type: 'light', light: nearest };
+
+  // SIDO_LIST 뒤쪽(좁은 광역시)이 예전 SVG 터치 원에서도 위에 그려져 먼저 눌렸다 — 같은 순서 유지
+  for (let index = SIDO_LIST.length - 1; index >= 0; index--) {
+    const sido = SIDO_LIST[index];
+    if (Math.hypot(sido.x - mapX, sido.y - mapY) <= Math.max(sido.spread, SIDO_HIT_MIN_RADIUS)) {
+      return { type: 'sido', sidoCode: sido.code };
+    }
+  }
+  return null;
 }
 
 // ─── 개수 ─────────────────────────────────────────────────
