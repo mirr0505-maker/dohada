@@ -1,41 +1,41 @@
 // 🚀 불빛 지도 카드 — 어두운 대한민국 윤곽 위에 하다 불빛. 시도를 누르면 그 시도로 확대(제어 컴포넌트).
-// 기준 시안 = prototype/hada-light-map.html. 불빛은 눌러도 아무 데도 가지 않는다(익명).
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+// 기준 시안 = prototype/hada-light-map.html. 두 손가락 핀치·＋－ 버튼으로 확대·축소(useLightMapView).
+// 누구나 불빛만 눌러서 제목을 볼 수 있다(0108) — 나홀로·응원받기·다함께 불빛은 눌러도 아무 데도 가지 않는다(익명).
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Ellipse, G, Path, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
-import Animated, {
-  cancelAnimation, Easing, useAnimatedProps, useReducedMotion, useSharedValue, withRepeat, withTiming,
-  type SharedValue,
-} from 'react-native-reanimated';
-import type { BrowseLightGroup, ChallengeKind } from '@/lib/types';
+import { cancelAnimation, Easing, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import { GestureDetector } from 'react-native-gesture-handler';
+import type { BrowseLightGroup, BrowseOpenLight, ChallengeKind } from '@/lib/types';
 import {
-  BREATHING_SIZE_STEP, JEJU_ELLIPSE, KOREA_OUTLINE_PATH, LIGHT_KINDS, MAP_ASPECT, SIZE_STEPS, ULLEUNG_INSET,
-  countLights, litSidoCodes, pinScaleFor, placeLights, viewForSido,
-  type MapView, type PlacedLight,
+  JEJU_ELLIPSE, KOREA_OUTLINE_PATH, LIGHT_KINDS, MAP_ASPECT, ULLEUNG_INSET,
+  countLights, hitTestMap, litSidoCodes, pinScaleFor, placeLights, viewForSido,
+  type MapView,
 } from '@/lib/lightMap';
 import { SIDO_LIST, findSido, findSigungu, sigunguMapPoint } from '@/lib/regions';
 import { formatCheerCount } from '@/lib/format';
+import { haptic } from '@/lib/haptics';
 import { colors, fontFamily, fontSize, fontWeight, radius, spacing } from '@/lib/tokens';
+import { LightPin } from './LightPin';
+import { LightBubble } from './LightBubble';
+import { LightZoomButtons } from './LightZoomButtons';
+import { useLightMapView } from './useLightMapView';
 
 type Props = {
   lights: BrowseLightGroup[];
+  openLights: BrowseOpenLight[];          // 누구나 불빛의 하다 (0108, 실패 시 빈 배열 = 못 누름)
   hiddenKinds: ReadonlySet<ChallengeKind>;
   selectedSidoCode: string | null;        // null = 전국
   myRegionCode: string | null;            // 내 동네(시군구 5자리) 또는 null
   onSelectSido: (sidoCode: string | null) => void;
+  onOpenLight: (challengeId: string) => void;   // 누구나 불빛 말풍선을 눌렀을 때
 };
 
-const ZOOM_DURATION_MS = 650;
 const NATION_GLANCE_MS = 900;            // 처음에 전국을 보여주는 시간 — 그다음 내 동네의 시도로 다가간다
 const BREATH_HALF_MS = 1800;             // 숨 한 번(커졌다 작아짐) = 3.6초
-const BREATH_GROW = 0.18;                // 숨 쉴 때 후광이 커지는 비율
-const BREATH_FADE = 0.25;                // 숨 쉴 때 후광이 흐려지는 비율
-const INNER_DOT_RATIO = 0.45;            // 가운데 밝은 점 = core 의 45%
-const INNER_DOT_OPACITY = 0.85;
 const LAND_FILL_OPACITY = 0.5;
 const COAST_STROKE_OPACITY = 0.6;
 const INSET_STROKE_OPACITY = 0.5;
-const HIT_MIN_RADIUS = 12;               // 작은 광역시도 손가락으로 누를 수 있게 (지도 단위)
 // 지도 안 글자 크기는 dp 가 아니라 지도 단위 — 확대 배율에 따라 화면 크기가 달라진다
 const SIDO_LABEL_SIZE = 12;
 const SIGUNGU_LABEL_SIZE = 8;
@@ -43,36 +43,40 @@ const SIGUNGU_LABEL_OFFSET = 12;         // 시군구 지점 아래로 띄우는
 const INSET_LABEL_SIZE = 8;
 const MAP_BUTTON_MIN_HEIGHT = 30;        // Android 글자 배율 대응 — 고정 height 대신 minHeight
 
-const KIND_COLOR = Object.fromEntries(LIGHT_KINDS.map(({ kind, color }) => [kind, color])) as Record<ChallengeKind, string>;
-const AnimatedCircle = Animated.createAnimatedComponent(Circle);
-
-export default function LightMap({ lights, hiddenKinds, selectedSidoCode, myRegionCode, onSelectSido }: Props) {
+export default function LightMap({
+  lights, openLights, hiddenKinds, selectedSidoCode, myRegionCode, onSelectSido, onOpenLight,
+}: Props) {
   const reduceMotion = useReducedMotion();
+  const placedLights = useMemo(() => placeLights(lights, hiddenKinds, openLights), [lights, hiddenKinds, openLights]);
 
-  // ─── 확대·이동: viewBox 를 650ms 동안 보간 ───
-  const [view, setView] = useState<MapView>(() => viewForSido(selectedSidoCode));
-  const viewRef = useRef<MapView>(view);
-  useEffect(() => {
-    const target = viewForSido(selectedSidoCode);
-    const from = viewRef.current;
-    if (reduceMotion) {
-      viewRef.current = target;
-      setView(target);
-      return;
+  // ─── 말풍선: 누른 누구나 불빛의 key. 그 불빛이 사라지면(분류 숨김·새로고침) 저절로 닫힌다 ───
+  const [bubbleKey, setBubbleKey] = useState<string | null>(null);
+  const bubbleLight = bubbleKey ? placedLights.find((light) => light.key === bubbleKey) : undefined;
+
+  // ─── 확대·이동: 시도 선택은 650ms 보간, 핀치·＋－ 는 손으로 ───
+  const userTouchedRef = useRef(false);
+  const onMapTap = (screenX: number, screenY: number, currentView: MapView, layoutWidth: number) => {
+    const hit = hitTestMap(currentView, layoutWidth, screenX, screenY, placedLights);
+    if (hit?.type === 'light') {
+      haptic.tap();
+      userTouchedRef.current = true;
+      setBubbleKey(hit.light.key);
+    } else if (hit?.type === 'sido') {
+      selectSido(hit.sidoCode);
+    } else {
+      setBubbleKey(null);
     }
-    const startedAt = Date.now();
-    let frame = 0;
-    const tick = () => {
-      const progress = Math.min(1, (Date.now() - startedAt) / ZOOM_DURATION_MS);
-      const eased = 1 - Math.pow(1 - progress, 3);   // 빠르게 출발해 천천히 멈춤 (ease-out cubic)
-      const next = from.map((value, index) => value + (target[index] - value) * eased) as unknown as MapView;
-      viewRef.current = next;
-      setView(next);
-      if (progress < 1) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [selectedSidoCode, reduceMotion]);
+  };
+  const { view, layoutWidth, onLayout, animateTo, zoomIn, zoomOut, gesture } = useLightMapView({
+    initialSidoCode: selectedSidoCode,
+    reduceMotion,
+    onUserZoom: () => { userTouchedRef.current = true; setBubbleKey(null); },
+    onTap: onMapTap,
+  });
+  useEffect(() => {
+    setBubbleKey(null);
+    animateTo(viewForSido(selectedSidoCode));
+  }, [selectedSidoCode, animateTo]);
 
   // ─── 5단계 불빛 숨쉬기 (동작 줄이기 켜져 있으면 생략) ───
   const breath = useSharedValue(0);
@@ -86,7 +90,6 @@ export default function LightMap({ lights, hiddenKinds, selectedSidoCode, myRegi
   // 내 동네는 늦게 도착할 수 있어 "사용자가 지도를 만지기 전까지" 기다린다(세션 복원 경합 함정).
   const mySigungu = findSigungu(myRegionCode);
   const mySidoCode = mySigungu?.sidoCode ?? null;
-  const userTouchedRef = useRef(false);
   const autoZoomDoneRef = useRef(false);
   const latestRef = useRef({ selectedSidoCode, onSelectSido });
   latestRef.current = { selectedSidoCode, onSelectSido };
@@ -100,13 +103,17 @@ export default function LightMap({ lights, hiddenKinds, selectedSidoCode, myRegi
     return () => clearTimeout(timer);
   }, [mySidoCode]);
 
-  const selectSido = (sidoCode: string | null) => {
+  function selectSido(sidoCode: string | null) {
     userTouchedRef.current = true;
+    // 같은 시도를 다시 누르면 선택값이 안 바뀌어 위 효과가 안 돈다 — 손으로 줌한 화면을 그 시도 화면으로 되돌린다
+    if (sidoCode === selectedSidoCode) {
+      setBubbleKey(null);
+      animateTo(viewForSido(sidoCode));
+    }
     onSelectSido(sidoCode);
-  };
+  }
 
   // ─── 그릴 것 ───
-  const placedLights = useMemo(() => placeLights(lights, hiddenKinds), [lights, hiddenKinds]);
   const litSidos = useMemo(() => litSidoCodes(lights, hiddenKinds), [lights, hiddenKinds]);
   // 확대한 시도의 불빛 있는 시군구 — 같은 시군구 이름표는 한 번만
   const litSigunguInSelected = useMemo(() => {
@@ -139,6 +146,9 @@ export default function LightMap({ lights, hiddenKinds, selectedSidoCode, myRegi
 
   return (
     <View style={styles.card}>
+      {/* 지도 그림만 제스처로 감싼다 — 위쪽 버튼·말풍선·＋－ 는 형제 View 라 제스처와 겹치지 않는다 */}
+      <GestureDetector gesture={gesture}>
+      <View style={StyleSheet.absoluteFill} onLayout={onLayout}>
       <Svg width="100%" height="100%" viewBox={view.map((value) => value.toFixed(2)).join(' ')}>
         <Defs>
           {LIGHT_KINDS.map(({ kind, color }) => (
@@ -200,19 +210,15 @@ export default function LightMap({ lights, hiddenKinds, selectedSidoCode, myRegi
             </G>
           );
         })}
-
-        {/* 시도 터치 영역 — 중심 원. SIDO_LIST 순서상 좁은 광역시가 위에 그려진다 */}
-        {SIDO_LIST.map((sido) => (
-          <Circle
-            key={sido.code}
-            cx={sido.x} cy={sido.y} r={Math.max(sido.spread, HIT_MIN_RADIUS)}
-            fill="transparent"
-            onPress={() => selectSido(sido.code)}
-            accessible
-            accessibilityLabel={sido.name}
-          />
-        ))}
+        {/* 시도·불빛 터치는 SVG onPress 대신 제스처 탭 + hitTestMap (핀치와 두 번 발화하지 않게) */}
       </Svg>
+      </View>
+      </GestureDetector>
+
+      {bubbleLight ? (
+        <LightBubble light={bubbleLight} view={view} layoutWidth={layoutWidth} onPress={onOpenLight} />
+      ) : null}
+      <LightZoomButtons onZoomIn={zoomIn} onZoomOut={zoomOut} />
 
       {/* 위쪽 문구 + 버튼 — 한 줄(row)로 두어 좁은 기기에서도 문구가 버튼 밑으로 들어가지 않는다 */}
       <View style={styles.overlay} pointerEvents="box-none">
@@ -238,34 +244,6 @@ const LAND_STYLE = {
   fill: colors.primary700, fillOpacity: LAND_FILL_OPACITY,
   stroke: colors.primary500, strokeOpacity: COAST_STROKE_OPACITY, strokeWidth: 1,
 };
-
-// 불빛 하나 = 후광 + 색 점 + 가운데 밝은 점. 확대 배율의 일부(pinScale)만 따라 커진다.
-const LightPin = memo(function LightPin({ light, scale, breath }: {
-  light: PlacedLight;
-  scale: number;
-  breath: SharedValue<number> | null;
-}) {
-  const { core, halo } = SIZE_STEPS[light.sizeStep];
-  const color = KIND_COLOR[light.kind];
-  const haloFill = `url(#glow-${light.kind})`;
-  return (
-    <G transform={`translate(${light.x} ${light.y}) scale(${scale})`}>
-      {breath && light.sizeStep === BREATHING_SIZE_STEP
-        ? <BreathingHalo radius={halo} fill={haloFill} breath={breath} />
-        : <Circle r={halo} fill={haloFill} />}
-      <Circle r={core} fill={color} />
-      <Circle r={core * INNER_DOT_RATIO} fill={colors.bg} fillOpacity={INNER_DOT_OPACITY} />
-    </G>
-  );
-});
-
-function BreathingHalo({ radius: haloRadius, fill, breath }: { radius: number; fill: string; breath: SharedValue<number> }) {
-  const animatedProps = useAnimatedProps(() => ({
-    r: haloRadius * (1 + BREATH_GROW * breath.value),
-    opacity: 1 - BREATH_FADE * breath.value,
-  }));
-  return <AnimatedCircle r={haloRadius} fill={fill} animatedProps={animatedProps} />;
-}
 
 const styles = StyleSheet.create({
   // 화면 너비에 비례한 높이 (시안 카드 342×470)

@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SIDO_LIST, SIGUNGU_LIST, findSigungu, regionLabel, sigunguOfSido, projectToMap } from '../mobile/lib/regions.ts';
 import {
-  MAX_LIGHTS_PER_GROUP, NATION_VIEW, countLights, litSidoCodes, pinScaleFor, placeLights, viewForSido,
+  MAX_LIGHTS_PER_GROUP, NATION_VIEW, ZOOM_CLOSEST_WIDTH, clampView, countLights, hitTestMap, litSidoCodes, panView,
+  pinScaleFor, placeLights, viewForSido, zoomViewAt, type MapView, type PlacedLight,
 } from '../mobile/lib/lightMap.ts';
-import type { BrowseLightGroup, ChallengeKind } from '../mobile/lib/types.ts';
+import type { BrowseLightGroup, BrowseOpenLight, ChallengeKind } from '../mobile/lib/types.ts';
 
 const NONE_HIDDEN: ReadonlySet<ChallengeKind> = new Set();
 const group = (regionCode: string, kind: ChallengeKind, sizeStep: BrowseLightGroup['sizeStep'], count: number): BrowseLightGroup =>
@@ -131,4 +132,123 @@ test('viewForSido — 전국·시도·모르는 코드, pinScale', () => {
   assert.equal(viewForSido('51')[2], 260);    // 넓은 강원은 최대 폭
   assert.equal(pinScaleFor(NATION_VIEW[2]), 1);
   assert.ok(pinScaleFor(110) < 1);
+});
+
+// ─── 누구나 불빛 제목 붙이기 (0108) ───────────────────────────
+const openLight = (id: string, regionCode: string, sizeStep: BrowseOpenLight['sizeStep']): BrowseOpenLight =>
+  ({ id, title: `제목 ${id}`, regionCode, sizeStep });
+
+test('placeLights — 누구나 그룹의 i번째 불빛에 같은 동네·크기 i번째 하다(최신순)', () => {
+  const placed = placeLights(
+    [group('11440', 'open', 2, 2)],
+    NONE_HIDDEN,
+    [openLight('a', '11440', 2), openLight('b', '11440', 2), openLight('x', '11440', 1), openLight('y', '26350', 2)],
+  );
+  const byIndex = (index: number) => placed.find((light) => light.key === `11440-open-2-${index}`)!;
+  assert.equal(byIndex(0).challengeId, 'a');
+  assert.equal(byIndex(0).title, '제목 a');
+  assert.equal(byIndex(1).challengeId, 'b');
+});
+
+test('placeLights — 하다가 모자라면 나머지 불빛은 못 누름, 자리는 그대로', () => {
+  const groups = [group('11440', 'open', 1, 3)];
+  const withTitles = placeLights(groups, NONE_HIDDEN, [openLight('a', '11440', 1)]);
+  assert.deepEqual(withTitles.map((light) => light.challengeId ?? null), ['a', null, null]);
+  // 자리·개수는 openLights 유무와 무관
+  const plain = placeLights(groups, NONE_HIDDEN);
+  assert.deepEqual(withTitles.map(({ x, y, key }) => ({ x, y, key })), plain.map(({ x, y, key }) => ({ x, y, key })));
+});
+
+test('placeLights — 다른 분류엔 id·제목이 붙지 않고, 숨긴 누구나는 아예 없음', () => {
+  const groups = [group('11440', 'closed', 1, 2), group('11440', 'solo', 1, 1), group('11440', 'open', 1, 1)];
+  const opens = [openLight('a', '11440', 1), openLight('b', '11440', 1)];
+  const placed = placeLights(groups, NONE_HIDDEN, opens);
+  for (const light of placed) {
+    if (light.kind === 'open') assert.equal(light.challengeId, 'a');
+    else { assert.equal(light.challengeId, undefined); assert.equal(light.title, undefined); }
+  }
+  const hidden = placeLights(groups, new Set<ChallengeKind>(['open']), opens);
+  assert.ok(hidden.every((light) => light.challengeId === undefined));
+});
+
+// ─── 손으로 확대·축소·이동 ─────────────────────────────────
+const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} ≠ ${expected}`);
+
+test('zoomViewAt — 초점 지점이 제자리, 비율 유지, 한계(가장 가까이·전국)', () => {
+  const seoul = viewForSido('11');
+  const [focusX, focusY] = [seoul[0] + seoul[2] * 0.3, seoul[1] + seoul[3] * 0.6];
+  const zoomed = zoomViewAt(seoul, 2, focusX, focusY);
+  near(zoomed[2], seoul[2] / 2);
+  near(zoomed[3] / zoomed[2], seoul[3] / seoul[2]);
+  near((focusX - zoomed[0]) / zoomed[2], 0.3);   // 화면상 같은 자리
+  near((focusY - zoomed[1]) / zoomed[3], 0.6);
+  assert.equal(zoomViewAt(seoul, 1000, focusX, focusY)[2], ZOOM_CLOSEST_WIDTH);
+  assert.equal(zoomViewAt(seoul, 0.001, focusX, focusY)[2], NATION_VIEW[2]);
+});
+
+test('clampView / panView — 범위 밖으로 못 나가고, 시도 화면은 그대로 통과', () => {
+  // 범위 = 전국 보기 + 모든 시도 확대 화면을 담는 사각형. 아무리 밀어도 그 밖으로 안 나간다
+  const boxes = [NATION_VIEW, ...SIDO_LIST.map((sido) => viewForSido(sido.code))];
+  const left = Math.min(...boxes.map((box) => box[0]));
+  const top = Math.min(...boxes.map((box) => box[1]));
+  const right = Math.max(...boxes.map((box) => box[0] + box[2]));
+  const bottom = Math.max(...boxes.map((box) => box[1] + box[3]));
+  for (const [dx, dy] of [[-10000, -10000], [10000, 10000]]) {
+    for (const start of [NATION_VIEW, viewForSido('11')]) {
+      const [x, y, width, height] = panView(start, dx, dy);
+      assert.ok(x >= left - 1e-9 && y >= top - 1e-9 && x + width <= right + 1e-9 && y + height <= bottom + 1e-9);
+    }
+  }
+  // 범위는 전국보다 크게 벗어나지 않는다 (시도 화면이 살짝 걸친 만큼만)
+  assert.ok(NATION_VIEW[0] - left < 100 && NATION_VIEW[1] - top < 100);
+  // 너무 가까운 폭은 한계로
+  const tiny: MapView = [100, 100, 5, 5 * (470 / 342)];
+  assert.equal(clampView(tiny)[2], ZOOM_CLOSEST_WIDTH);
+  // 모든 시도 확대 화면(제주처럼 전국 밖에 걸친 것 포함)은 clamp 해도 바뀌지 않는다 → 핀치 시작 때 튀지 않음
+  for (const code of ['11', '50', '51', '36', '26']) {
+    const view = viewForSido(code);
+    clampView(view).forEach((value, index) => near(value, view[index]));
+  }
+});
+
+// ─── 터치 판정 ───────────────────────────────────────────
+const LAYOUT_WIDTH = 342;
+const tapAtMap = (view: MapView, mapX: number, mapY: number) => {
+  const dpPerUnit = LAYOUT_WIDTH / view[2];
+  return [(mapX - view[0]) * dpPerUnit, (mapY - view[1]) * dpPerUnit] as const;
+};
+const light = (overrides: Partial<PlacedLight>): PlacedLight =>
+  ({ key: 'k', x: 0, y: 0, kind: 'open', sizeStep: 1, regionCode: '11440', ...overrides });
+
+test('hitTestMap — 작은 불빛도 화면 22dp 안이면 눌린다, 밖이면 안 눌린다', () => {
+  const view = viewForSido('11');
+  const seoul = viewForSido('11');
+  const target = light({ key: 'a', challengeId: 'a', x: seoul[0] + 20, y: seoul[1] + 20 });
+  const unitsPerDp = view[2] / LAYOUT_WIDTH;
+  const [screenX, screenY] = tapAtMap(view, target.x + 20 * unitsPerDp, target.y);
+  const hit = hitTestMap(view, LAYOUT_WIDTH, screenX, screenY, [target]);
+  assert.equal(hit?.type, 'light');
+  const [farX, farY] = tapAtMap(view, target.x + 30 * unitsPerDp, target.y);
+  assert.notEqual(hitTestMap(view, LAYOUT_WIDTH, farX, farY, [target])?.type, 'light');
+});
+
+test('hitTestMap — 불빛 우선 → 가장 가까운 불빛 → 못 누르는 불빛 무시 → 시도 → 없음', () => {
+  const view = NATION_VIEW;
+  const seoul = SIDO_LIST.find((sido) => sido.code === '11')!;
+  const lights = [
+    light({ key: 'far', challengeId: 'far', x: seoul.x + 3, y: seoul.y }),
+    light({ key: 'near', challengeId: 'near', x: seoul.x + 1, y: seoul.y }),
+    light({ key: 'anon', kind: 'closed', x: seoul.x, y: seoul.y }),   // 다른 분류 — 못 누름
+  ];
+  const [screenX, screenY] = tapAtMap(view, seoul.x, seoul.y);
+  const hit = hitTestMap(view, LAYOUT_WIDTH, screenX, screenY, lights);
+  assert.equal(hit?.type === 'light' ? hit.light.key : null, 'near');
+  // 누를 수 있는 불빛이 없으면 시도
+  const sidoHit = hitTestMap(view, LAYOUT_WIDTH, screenX, screenY, [lights[2]]);
+  assert.deepEqual(sidoHit, { type: 'sido', sidoCode: '11' });
+  // 바다 한가운데 = 없음
+  const [seaX, seaY] = tapAtMap(view, NATION_VIEW[0] + 2, NATION_VIEW[1] + NATION_VIEW[3] - 2);
+  assert.equal(hitTestMap(view, LAYOUT_WIDTH, seaX, seaY, lights), null);
+  // 카드 크기를 아직 모르면 아무것도 안 눌린다
+  assert.equal(hitTestMap(view, 0, screenX, screenY, lights), null);
 });

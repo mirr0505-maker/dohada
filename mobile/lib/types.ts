@@ -181,6 +181,14 @@ export type BrowseLightGroup = {
   count: number;
 };
 
+// 🚀 누구나 불빛 (0108) — browse_open_lights RPC 반환. 누구나(open) 불빛만 눌러서 제목을 볼 수 있다. 최신순.
+export type BrowseOpenLight = {
+  id: string;
+  title: string;
+  regionCode: string;
+  sizeStep: BrowseLightGroup['sizeStep'];
+};
+
 // ─── v2.5: 해냈어요 (완주 이야기) ─────────────────────
 // "자랑 X · 증언 ✓" 톤. 시스템 통계는 트리거가, 목표 결과(0084)는 Edge Function 이 채움 (조작 불가).
 // 사용자 옵션: story / hardest / photo_urls / visibility.

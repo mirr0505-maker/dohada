@@ -25,16 +25,19 @@ import { useSession } from '@/lib/session';
 import {
   fetchBrowseChallenges, toggleChallengeVote, fetchMyInterests,
   fetchOpenChallenges, fetchStageChallenges, fetchBrowseLights, fetchMyHomeRegion,
+  fetchBrowseOpenLights, fetchChallengeDetailForInvite,
 } from '@/lib/db';
 import { findSido, regionLabel } from '@/lib/regions';
-import { joinChallenge } from '@/lib/invite';
+import { joinChallenge, isExistingMember } from '@/lib/invite';
 import { joinMemberOnly, joinMemberOnlyMessage } from '@/lib/org';   // 🚀 0089: 구성원 전용 무대
 import { isRecruiting } from '@/lib/stats';   // 🚀 무대 카드의 모집 마감 표시
 import { SUPPORT_EMAIL } from '@/lib/support';
 import { formatCheerCount, displayTitle } from '@/lib/format';
 import { reportError } from '@/lib/sentry';
 import { haptic } from '@/lib/haptics';
-import type { BrowseChallengeCard, BrowseLightGroup, ChallengeKind, ChallengeVoteType, OpenChallengeCard } from '@/lib/types';
+import type {
+  BrowseChallengeCard, BrowseLightGroup, BrowseOpenLight, ChallengeKind, ChallengeVoteType, OpenChallengeCard,
+} from '@/lib/types';
 
 // 4가지 평가 — 이모지 예외 4종 (수칙 #8: 각 의미 독립 보존)
 const VOTE_OPTIONS: { type: ChallengeVoteType; emoji: string; label: string }[] = [
@@ -92,6 +95,7 @@ export default function DiscoverScreen() {
   const filterTouched = useRef(false);
   // 🚀 불빛 지도 (0107) — 지도 불빛 · 내 동네(undefined = 아직 모름) · 고른 시도(null = 전국) · 숨긴 분류
   const [lights, setLights] = useState<BrowseLightGroup[]>([]);
+  const [openLights, setOpenLights] = useState<BrowseOpenLight[]>([]);   // 🚀 0108: 누를 수 있는 누구나 불빛
   const [myRegionCode, setMyRegionCode] = useState<string | null | undefined>(undefined);
   const [selectedSidoCode, setSelectedSidoCode] = useState<string | null>(null);
   const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<ChallengeKind>>(new Set());
@@ -152,7 +156,7 @@ export default function DiscoverScreen() {
       // 🚀 불빛 지도·내 동네도 같이 — 실패해도(0107 미적용 등) 빈 값으로 두고 구경 목록은 그대로 띄운다.
       //   구경 목록은 지금 고른 지역 기준(null = 전국 전체)으로 받는다.
       const requestSeq = ++browseRequestSeq.current;
-      const [data, interests, stage, open, lightGroups, homeRegion] = await Promise.all([
+      const [data, interests, stage, open, lightGroups, homeRegion, openLightList] = await Promise.all([
         fetchBrowseChallenges(undefined, selectedSidoRef.current),
         myUserId ? fetchMyInterests(myUserId).catch(() => []) : Promise.resolve([]),
         fetchStageChallenges().catch(() => []),
@@ -160,9 +164,12 @@ export default function DiscoverScreen() {
         fetchBrowseLights().catch(() => [] as BrowseLightGroup[]),
         // 내 동네 조회 실패는 '아직 모름'(undefined) — 없다고(null) 단정하면 안내 카드가 잘못 뜬다
         myUserId ? fetchMyHomeRegion(myUserId).catch(() => undefined) : Promise.resolve(undefined),
+        // 0108 미적용 서버면 빈 배열 — 지도는 그대로, 누구나 불빛만 못 누른다
+        fetchBrowseOpenLights().catch(() => [] as BrowseOpenLight[]),
       ]);
       if (requestSeq === browseRequestSeq.current) setItems(data);
       setLights(lightGroups);
+      setOpenLights(openLightList);
       // 세션 복원 전 load(myUserId 없음)는 내 동네를 덮어쓰지 않는다 — 나중 load 에서 도착
       if (myUserId) setMyRegionCode(homeRegion);
       const interestIds = new Set(interests.map(i => i.category_id));
@@ -278,6 +285,36 @@ export default function DiscoverScreen() {
     }
     openPreview(c);
   }, [openPreview]);
+
+  // 🚀 누구나 불빛 말풍선 탭 (0108) — 무대·누구나 카드와 같은 동선(합류 전 안내문 미리보기, 참여 중이면 방으로).
+  //   이미 받은 무대·누구나 목록에 있으면 그 카드를 그대로 쓴다. 없으면(참여 중·모집 마감·최신 50개 밖)
+  //   참여 중인지 먼저 보고, 아니면 초대 화면이 쓰는 단건 조회(get_invite_info)로 미리보기 카드를 채운다.
+  const onOpenLight = useCallback(async (challengeId: string) => {
+    const stageCard = stageItems.find(c => c.id === challengeId);
+    if (stageCard) { onStagePress(stageCard); return; }
+    const openCard = openItems.find(c => c.id === challengeId);
+    if (openCard) { openPreview(openCard); return; }
+    if (!myUserId) return;
+    haptic.tap();
+    try {
+      if (await isExistingMember(challengeId, myUserId)) {
+        router.push(`/room/${challengeId}` as any);
+        return;
+      }
+      const info = await fetchChallengeDetailForInvite(challengeId);
+      setPreviewCard({
+        ...info,
+        creator: { nickname: info.creator_nickname ?? '도전자' },
+        subcategory: null,
+        votes_by_type: { creative: 0, hard: 0, touching: 0, fresh: 0 },
+        my_votes: [],
+        is_joined: false,
+      } as unknown as OpenChallengeCard);
+    } catch (e: any) {
+      reportError(e, { where: 'discover/onOpenLight' });
+      Alert.alert('하다를 열지 못했어요', '잠시 후 다시 시도해주세요.');
+    }
+  }, [stageItems, openItems, myUserId, onStagePress, openPreview]);
 
   const onVote = useCallback(async (challengeId: string, voteType: ChallengeVoteType) => {
     if (!myUserId) return;
@@ -437,6 +474,8 @@ export default function DiscoverScreen() {
               {/* 🚀 불빛 지도 → 4분류 칩 → (내 동네 미설정 시) 안내 카드 */}
               <LightMapSection
                 lights={lights}
+                openLights={openLights}
+                onOpenLight={onOpenLight}
                 hiddenKinds={hiddenKinds}
                 onToggleKind={onToggleKind}
                 selectedSidoCode={selectedSidoCode}

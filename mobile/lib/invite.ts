@@ -26,7 +26,7 @@ export async function clearPendingInvite() {
 export type JoinResult = 'newly_joined' | 'already_member';
 
 // 이미 이 챌린지의 멤버인가 — 종료/마감 방이라도 박제 열람(재진입)은 허용하므로 분기 판단에 쓴다.
-async function isExistingMember(challengeId: string, userId: string): Promise<boolean> {
+export async function isExistingMember(challengeId: string, userId: string): Promise<boolean> {
   const { data } = await supabase
     .from('challenge_members')
     .select('user_id')

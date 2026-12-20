@@ -10,7 +10,7 @@ import { saveMyHomeRegion } from '@/lib/db';
 import { reportError } from '@/lib/sentry';
 import { haptic } from '@/lib/haptics';
 import { colors, fontFamily, fontSize, fontWeight, radius, spacing } from '@/lib/tokens';
-import type { BrowseLightGroup, ChallengeKind } from '@/lib/types';
+import type { BrowseLightGroup, BrowseOpenLight, ChallengeKind } from '@/lib/types';
 
 // "나중에"를 누르면 이 기기에서 안내 카드를 다시 띄우지 않는다 (WhatsNewModal 과 같은 SecureStore 1회성 플래그)
 const REGION_NUDGE_DISMISSED_KEY = 'light_region_nudge_dismissed';
@@ -18,6 +18,8 @@ const NUDGE_BUTTON_MIN_HEIGHT = 40;   // Android 글자 배율 대응 — 고정
 
 type Props = {
   lights: BrowseLightGroup[];
+  openLights: BrowseOpenLight[];
+  onOpenLight: (challengeId: string) => void;
   hiddenKinds: ReadonlySet<ChallengeKind>;
   onToggleKind: (kind: ChallengeKind) => void;
   selectedSidoCode: string | null;
@@ -28,7 +30,7 @@ type Props = {
 };
 
 export function LightMapSection({
-  lights, hiddenKinds, onToggleKind, selectedSidoCode, onSelectSido, myUserId, myRegionCode, onMyRegionSaved,
+  lights, openLights, onOpenLight, hiddenKinds, onToggleKind, selectedSidoCode, onSelectSido, myUserId, myRegionCode, onMyRegionSaved,
 }: Props) {
   // null = 아직 읽는 중 → 읽기 전엔 안내 카드를 띄우지 않는다(깜빡임 방지)
   const [nudgeDismissed, setNudgeDismissed] = useState<boolean | null>(null);
@@ -65,12 +67,15 @@ export function LightMapSection({
     <View style={styles.wrap}>
       <LightMap
         lights={lights}
+        openLights={openLights}
         hiddenKinds={hiddenKinds}
         selectedSidoCode={selectedSidoCode}
         myRegionCode={myRegionCode ?? null}
         onSelectSido={onSelectSido}
+        onOpenLight={onOpenLight}
       />
       <LightKindChips hiddenKinds={hiddenKinds} onToggle={onToggleKind} />
+      <Text style={styles.openHint}>누구나 불빛은 눌러서 볼 수 있어요</Text>
 
       {showNudge && (
         <View style={styles.nudge}>
@@ -108,6 +113,7 @@ export function LightMapSection({
 
 const styles = StyleSheet.create({
   wrap: { marginBottom: spacing['3'] },
+  openHint: { fontSize: fontSize.xs, color: colors.faint, fontFamily: fontFamily.regular, marginTop: spacing['1'] },
   // 하다 구경 톤(브랜드 면색) — discover 의 관심 안내 카드와 같은 결
   nudge: {
     marginTop: spacing['3'], gap: spacing['2'],
