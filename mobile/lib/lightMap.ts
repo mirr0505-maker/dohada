@@ -7,10 +7,10 @@ import { SIDO_LIST, findSido, findSigungu, projectToMap, sigunguMapPoint } from 
 export type LightSizeStep = BrowseLightGroup['sizeStep'];
 export type MapView = readonly [number, number, number, number];   // [x, y, w, h] — SVG viewBox
 
-// ─── 4분류: 칩·지도 순서 = 새로 만들기 화면(create.tsx ROOM_TYPES), 이름·색 = discover.tsx KIND_BADGE ───
+// ─── 4분류: 칩 순서 = 나홀로 → 응원받기 → 다함께 → 누구나, 이름·색 = discover.tsx KIND_BADGE ───
 export const LIGHT_KINDS: readonly { kind: ChallengeKind; label: string; color: string }[] = [
-  { kind: 'cheered', label: '응원받기', color: colors.gold },
   { kind: 'solo', label: '나홀로', color: colors.faint },
+  { kind: 'cheered', label: '응원받기', color: colors.gold },
   { kind: 'closed', label: '다함께', color: colors.brand },
   { kind: 'open', label: '누구나', color: colors.done },
 ];
